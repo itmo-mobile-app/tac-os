@@ -19,6 +19,7 @@ The following CTest checks passed on Linux:
 Result: 5/5 passed.
 
 The new negative regression test verifies:
+
 - unavailable WM;
 - missing event subscription acknowledgement;
 - missing WM command response.
