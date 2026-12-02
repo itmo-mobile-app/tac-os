@@ -7,7 +7,9 @@ This defines application IPC between two separate VM processes: Analyzer sends a
 
 ## Transport
 
-- Unix-domain stream socket at `/tmp/tac-os-analyzer-map.sock` on the same Linux device.
+- Unix-domain stream socket on the same Linux device, defaulting to
+  `/tmp/tac-os-analyzer-map.sock`. When two clients share a host, each pair
+  uses its own path through [VM launch configuration](vm-execution.md#configured-cli-execution).
 - Map listens; Analyzer connects and reuses the connection for successive messages.
 - Map removes a stale socket file before binding and its own socket file on normal shutdown.
 - Communication is one-way from Analyzer to Map; there is no acknowledgement or retry.

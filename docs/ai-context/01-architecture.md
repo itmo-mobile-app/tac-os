@@ -82,7 +82,9 @@ The Runtime may be linked into the VM executable and does not need to run as a s
 ### Implementation and build
 
 - The VM and the Runtime are written in C++17 and built with CMake (`CMakeLists.txt` at the root). The
-  build produces `tacvm`, the VM with the Runtime linked in: `tacvm <program.bc>`.
+  build produces `tacvm`, the VM with the Runtime linked in. It accepts a
+  bytecode path and optional `--config FILE` for per-process Runtime settings
+  (see [the VM specification](../../spec/vm-execution.md#configured-cli-execution)).
 - The `tacos_vm` library exposes isolated host-driven executions for C++ tests.
   The `tacvm` executable remains its command-line entry point; no new OS process
   or `.tc` threading API is introduced. See `spec/vm-execution.md` for restrictions.

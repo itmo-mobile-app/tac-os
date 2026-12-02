@@ -19,12 +19,15 @@ object RuntimeFunctions {
         "runtime.log" to Signature(
             listOf(Type.STRING), null
         ),
+        "runtime.launchConfig" to Signature(emptyList(), Type.STRING),
         "runtime.ipc_listen" to Signature(
             emptyList(), Type.INT
         ),
         "runtime.ipc_receive" to Signature(
             emptyList(), Type.STRING
         ),
+        "runtime.ipc_poll" to Signature(listOf(Type.INT), Type.INT),
+        "runtime.ipc_message" to Signature(emptyList(), Type.STRING),
         "runtime.ipc_send" to Signature(
             listOf(Type.STRING), Type.INT
         ),
