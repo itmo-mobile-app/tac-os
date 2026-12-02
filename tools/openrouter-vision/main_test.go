@@ -155,6 +155,7 @@ func TestModelResultValidation(t *testing.T) {
 		{"no-player", `{"status":"absent","bbox":null}`, true},
 		{"missing-bbox", `{"status":"absent"}`, false},
 		{"missing-bbox-coordinate", `{"status":"present","bbox":{"x":0.2,"y":0.2,"w":0.5}}`, false},
+		{"null-bbox-coordinate", `{"status":"present","bbox":{"x":null,"y":0.2,"w":0.5,"h":0.4}}`, false},
 		{"uncertain", `{"status":"uncertain","bbox":null}`, true},
 		{"present-without-localization", `{"status":"present","bbox":null}`, true},
 		{"valid-bbox", `{"status":"present","bbox":{"x":0,"y":0,"w":1,"h":1}}`, true},
@@ -186,6 +187,10 @@ func TestProviderErrorsAreSanitized(t *testing.T) {
 		{"unauthorized", http.StatusUnauthorized, `{"error":"test-key"}`},
 		{"payment-required", http.StatusPaymentRequired, `{"error":"test-key"}`},
 		{"bad-envelope", http.StatusOK, `{"choices":[]}`},
+		{"partial-api-error", http.StatusOK, `{"error":{"message":"test-key"},` +
+			`"choices":[{"message":{"content":"{\"status\":\"absent\",\"bbox\":null}"}}]}`},
+		{"truncated-completion", http.StatusOK, `{"choices":[{"finish_reason":"length",` +
+			`"message":{"content":"{\"status\":\"absent\",\"bbox\":null}"}}]}`},
 		{"bad-model-text", http.StatusOK, `{"choices":[{"message":{"content":"person maybe"}}]}`},
 	}
 	for _, tc := range cases {

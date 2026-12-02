@@ -178,44 +178,15 @@ The minimal SQL subset is defined in `spec/sql.md` (approved by the SQL DBMS own
 
 ## AI target recognition (instructor update, October 2026)
 
-The OpenRouter **still-image PoC and proposed Analyzer handoff** are documented in
-`docs/vision/openrouter-integration.md` (issue #129), with a standalone Go CLI
-in `tools/openrouter-vision/`. Offline mocked HTTP tests verify the request
-and output contract, **not** real model accuracy or approved camera/Runtime
-integration. An instructor decision on cloud usage under NFR-1/C-8 and
-real-model image evaluation are still required.
+The selected OpenRouter model, operator PoC and recorded NFR-1/C-8 exception are documented in
+`docs/vision/openrouter-integration.md`. The separate still-image `.tc` call is implemented for
+owner review in `spec/runtime-api.md`. Remaining open:
 
-The instructor now requires AI-based visual recognition of players/targets during the final
-demonstration; ArUco-only detection is insufficient. The instructor suggested OpenRouter as
-one possible provider for a vision-capable model. This **does not** approve a model, public API,
-data schema or replacement for the existing private ArUco detector.
-
-Before implementation, resolve the following with the architecture, Analyzer and Runtime owners:
-
-- Define what the model must identify: player presence, target class or region, versus an actual
-  stable player identity. A vision model's free-form answer is not automatically an ArUco marker ID.
-- Choose and evaluate a vision model, sample images, deterministic/invalid-response test fixtures,
-  and a measurable recognition criterion; never invent coordinates from an unverified model answer.
-- Decide which process obtains image bytes and calls the model. The existing `DETECT` JSONL IPC
-  contains only `id`, `relativeAngle` and `distance`; it must not silently be extended to
-  transmit frames. Any new Runtime/Analyzer API requires a separate reviewed `spec/` contract.
-- Decide how AI recognition relates to ArUco detections, `Observation.confidence`,
-  `targetId`, and the existing six-field Observation schema. Preserve Analyzer as owner of
-  world-coordinate calculations and leave Target probability aggregation in Target Service.
-- Explicitly resolve the conflict with offline requirement NFR-1, constraint C-8 on ready-made
-  servers and the exclusion of external internet services. OpenRouter requires internet access
-  and a provider account/API key; seek instructor confirmation or choose an offline inference
-  path before declaring a final solution.
-- Set limits for image sharing, allowed images/consent, secrets (environment configuration,
-  never checked into git), latency, cost, rate limits, model failures and offline fallback.
-  Offline ArUco recognition remains functional but does not replace the required AI demo.
-
-The approved `spec/camera-detector-protocol.md` and `spec/runtime-api.md` keep their
-existing ArUco contracts until a separate interface change is reviewed.
-
-The Analyzer-side boundary between ArUco and AI recognition is proposed in
-`spec/analyzer-observation.md` → "AI recognition boundary". The questions above are tracked in
-issue #104; they are not additional work under #98.
+- Confirm the #141 Runtime interface and its failure behavior in a joint Analyzer and project
+  coordinator run on approved images. Validate the updated sample set and bbox placement.
+- Define ownership, consent and temporal alignment if #142 needs live frames for both AI vision
+  and ArUco detection. The existing `DETECT` protocol exchanges only marker detections.
+- Evaluate an offline AI model and define its accuracy, latency and resource limits if selected.
 
 ## Domain model
 

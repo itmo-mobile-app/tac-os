@@ -1,10 +1,8 @@
 # OpenRouter vision PoC (#129)
 
-A small, **standalone Go CLI** for checking whether a selected OpenRouter
-vision model can detect any visible person in a consented test image —
-including casually dressed participants, not just players wearing camouflage. This is not
-the final TAC OS Analyzer, not a separate server and not a replacement for
-the ArUco detector. It does not modify any approved `spec/` contract.
+A **standalone Go CLI** for detecting visible people in a consented test
+image through OpenRouter. It also serves as the still-image helper for the
+proposed #141 Runtime interface.
 
 ## Before running
 
@@ -14,9 +12,8 @@ the ArUco detector. It does not modify any approved `spec/` contract.
    `GET https://openrouter.ai/api/v1/models?input_modalities=image`.
 3. Use only a test image you own or have explicit permission to send to
    the external model provider. The image leaves the offline local network.
-4. Confirm with the instructor whether cloud AI is an approved exception to
-   C-8 / NFR-1. The project lead is treating OpenRouter as a candidate,
-   **not as a documented exception**.
+4. The project coordinator recorded a C-8/NFR-1 exception for demonstration
+   vision inference. See the [decision and Runtime instructions](../../docs/vision/openrouter-integration.md).
 
 The model is configurable and deliberately **not hard-coded**. A model can
 produce fluent text yet fail localization or strict JSON output; select it
@@ -35,7 +32,8 @@ go run . -image /path/to/approved-test-image.jpg -send-image -timeout 60s
 The `-send-image` switch means the caller confirms permission for upload.
 Without it the command fails **before any network request**.
 
-The free NVIDIA model shown above is one tested option, not a built-in default.
+The #141 Runtime uses the free NVIDIA model shown above. The standalone CLI
+requires the caller to select a model.
 It gets 1,024 max output tokens, `reasoning.enabled=false` and
 `response_format=json_object` automatically. These settings addressed the
 empty `message.content` observed during real Mac testing; no manual editing
@@ -84,9 +82,8 @@ image test needs the approved external image set and an API key.
 
 ## Evaluation and handoff to the Analyzer
 
-See [integration proposal](../../docs/vision/openrouter-integration.md)
-for the proposed result schema, test matrix, separation from ArUco, failure
-handling and the owner decision points.
+See [integration and verification](../../docs/vision/openrouter-integration.md)
+for the result schema, test matrix, separation from ArUco and failure handling.
 
 OpenRouter references: [Chat Completions API](https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request)
 and [multimodal image tutorial](https://openrouter.ai/blog/tutorials/send-image-to-llm/)
@@ -97,10 +94,7 @@ and [multimodal image tutorial](https://openrouter.ai/blog/tutorials/send-image-
   model. It requests **only** visible-person presence and optional image region.
 - No camera capture is implemented. The operator selects a **still image**.
   Frame ownership and synchronized detection need approval under #141/#142.
-- No `.tc` ABI, live camera binding, streaming, multi-player matching,
-  probability adjustment or offline vision inference is implemented here.
-- `OPENROUTER_MODEL` must be selected and proven by real tests under #104;
-  a name alone is not evidence that it supports images.
+- The `.tc` ABI belongs to Runtime. This helper processes one still image per invocation.
 
 ## Committed real-image test fixtures
 

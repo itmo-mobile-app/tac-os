@@ -1,9 +1,9 @@
 # Proposed OpenRouter vision integration and evaluation
 
-Status: **proposal for review**, issue #129; related #104 (Analyzer PoC),
-issue #141 (Runtime integration) and issue #142 (final `.tc` Analyzer). This file is
-not an approved public `spec/` contract and does not change the current
-`DETECT` wire format or the six-field `Observation`.
+Status: #104/#129 PoC accepted for the demonstration. The #141 still-image
+Runtime interface is implemented for owner review in
+[Runtime API](../../spec/runtime-api.md#still-image-vision-api-141-proposed-for-owner-review).
+The final `.tc` Analyzer is tracked by #142.
 
 ## Goal and evaluation boundary
 
@@ -16,10 +16,8 @@ This is intentionally **not** automatic personal identification, ArUco
 marker decoding, distance estimation, geographic localization or proof of
 target identity.
 
-The exact model remains a test-driven decision between the project lead
-@TheGeniusOfEternity and Analyzer owner @slutswarming. Any OpenRouter model
-with verified image input may be considered; there is no universal
-"approved model" merely because it is available in the model catalog.
+The demonstration uses `nvidia/nemotron-3.5-super-vl:free`, selected after the
+operator's image tests reported in [#104](https://github.com/itmo-mobile-app/tac-os/issues/104#issuecomment-7008487952).
 
 ## External API interaction (implemented PoC)
 
@@ -45,9 +43,9 @@ invalid response is treated as a failure, **not** as "no player".
 OpenRouter documents the multimodal Chat Completions input shape at:
 [OpenRouter multimodal image tutorial](https://openrouter.ai/blog/tutorials/send-image-to-llm/)
 
-## Candidate **result schema** for Analyzer/Runtime review
+## Result schema
 
-This is the **validated PoC output**, not yet a final `.tc` ABI:
+The validated PoC output is delivered to `.tc` as a String in #141.
 
 ```json
 {"status":"present","bbox":{"x":0.10,"y":0.20,"w":0.30,"h":0.40}}
@@ -80,16 +78,12 @@ construct an Observation if the ArUco ID/angle/distance is absent.
 | @m4shustik-s / @pypynyaa | Approve any new `.tc` return type / ABI before compiler or VM implementation |
 | Instructor | Resolve explicitly whether the cloud AI demo is an allowed exception to NFR-1/C-8 |
 
-**Possible future flow for review** (not yet selected):
+Still-image flow implemented for #141:
 
 ```text
-Linux camera frame / authorized test fixture
-     ├── existing private Go Marker Detector → ArUco Detection (id, angle, distance)
-     └── separate vision adapter → AI result (status, optional image bbox)
-                 ↓  (new, reviewed Runtime interface)
-         .tc Analyzer validates and combines *separate* inputs
-                 ↓
-         Observation through existing Runtime IPC → .tc Map
+Authorized JPEG / PNG / WebP → Go vision helper → OpenRouter
+                                  ↓ validated status and optional bbox
+                            Runtime → vision.recognize() → .tc
 ```
 
 The current `camera.detectMarkers() -> String` and private
@@ -168,21 +162,45 @@ must not be confused with proof of a living person's identity.
 - Do not log API keys, raw model replies, private images, GPS, user IDs
   or provider payloads. Only consented test images may be uploaded.
 
-## Decisions blocking completion
+## Runtime verification (#141)
 
-- [ ] Instructor explicitly confirms OpenRouter exception to NFR-1/C-8
-      (or selects a locally running AI model).
-- [ ] @slutswarming and @TheGeniusOfEternity approve image test set,
-      expected labels and measured model selection.
-- [ ] @pateWY agrees which process supplies frame bytes, how the model
-      result crosses into `.tc`, timeout/error representation and whether
-      image frames synchronize with ArUco detections.
-- [ ] Compiler/VM owners approve a concrete ABI if Runtime needs a
-      new return type.
-- [x] Operator reported one set of six real image requests and negative
-      controls using their own API key; resulting statuses are recorded above.
-      Updated-prompt validation on casual-clothes photos and independent
-      assessment of bbox placement remain incomplete.
+On Linux, build the compiler, VM and helper from the repository root:
 
-Until then #129 provides a tested **transport/response-format prototype
-by design**, not evidence of production-ready camera integration.
+```sh
+(cd compiler && bash gradlew --no-daemon installDist)
+cmake -S . -B build
+cmake --build build --parallel
+(cd tools/openrouter-vision && go build -o ../../build/openrouter-vision .)
+ctest --test-dir build -R '^(vision_tc_e2e|camera_.*_contract)$' --output-on-failure
+```
+
+The CTest vision path uses a deterministic helper without credentials or network.
+For joint validation with the Analyzer owner and project coordinator, use the
+real helper with `OPENROUTER_API_KEY` already in the environment. The operator
+must approve each image for external processing before enabling upload. Use an
+authorized positive photo with faces and other personal data removed locally.
+The free endpoint excludes confidential and personal data.
+[NVIDIA endpoint terms on OpenRouter](https://openrouter.ai/nvidia/nemotron-3.5-super-vl:free).
+
+```sh
+compiler/build/install/tacc/bin/tacc tests/vision/recognition.tc build/vision.bc
+export TACOS_VISION_HELPER="$PWD/build/openrouter-vision"
+export TACOS_VISION_ALLOW_UPLOAD=1
+TACOS_VISION_IMAGE="${APPROVED_POSITIVE_IMAGE:?set a permitted positive image}" build/vm/tacvm build/vision.bc
+TACOS_VISION_IMAGE="$PWD/tools/openrouter-vision/testdata/photos/N1.webp" build/vm/tacvm build/vision.bc
+```
+
+Check for `present` on the approved positive and `absent` on N1. `.tc` prints the normalized
+result and `analyzer-continues`; `vision-unavailable` indicates a failed call.
+Include an approved everyday-clothing case in the joint run. Record
+only fixture IDs, normalized results and overall pass/fail. The operator's
+earlier results apply to the original sample set, so the new fixtures and
+the placement of `bbox` still require a live check.
+
+## Cloud demonstration exception
+
+On 19 November 2026 the project coordinator recorded permission to use
+OpenRouter for demonstration vision inference under NFR-1/C-8. The record
+relays the coordinator's account of the approval. Internet access is required
+for this call. The platform and the ArUco path continue to work in the local
+network. [Coordinator decision in #104](https://github.com/itmo-mobile-app/tac-os/issues/104#issuecomment-7008487952).

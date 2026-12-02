@@ -4,6 +4,7 @@
 #include "data_helpers.hpp"
 #include "window_manager_client.hpp"
 #include "camera_detector_client.hpp"
+#include "vision_client.hpp"
 
 #include <ostream>
 #include <iostream>
@@ -539,6 +540,15 @@ const Runtime::FunctionEntry* Runtime::find_function(const std::string& name) {
     static const std::unordered_map<std::string, FunctionEntry> table = {
         {"runtime.log", {1, &runtime_log}},
         {"camera.detectMarkers", {0, &camera_detect_markers_handler}},
+        {"vision.recognize", {0, [](Runtime&, std::ostream&, const std::vector<Value>&) {
+            return Value::string_value_of(detail::vision_recognize());
+        }}},
+        {"vision.status", {1, [](Runtime&, std::ostream&, const std::vector<Value>& args) {
+            if (args[0].kind != ValueKind::String) {
+                throw RuntimeError("vision.status: argument must be a String");
+            }
+            return Value::string_value_of(detail::vision_status(args[0].string_value));
+        }}},
         {"window.create", {3, &window_create}},
         {"window.beginFrame", {4, &window_begin_frame}},
         {"window.drawImage", {5, &window_draw_image}},
