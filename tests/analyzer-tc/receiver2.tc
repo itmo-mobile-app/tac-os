@@ -1,0 +1,7 @@
+// Minimal separate .tc Map receiver for the live Analyzer test: two Observations.
+// The IPC path comes from the host (tacvm --config ipcSocket), not from the program.
+fun main() {
+    runtime.ipc_listen();
+    runtime.log(runtime.ipc_receive());
+    runtime.log(runtime.ipc_receive());
+}

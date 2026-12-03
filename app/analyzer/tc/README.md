@@ -55,4 +55,41 @@ position, heading, camera detections and time through Runtime, and sends one
 batch of calculated observations. The two-client test selects the existing
 synthetic detector and device providers and uses a separate IPC path for
 each client. See the [Linux system test](../../../tests/system-smoke/README.md#tactical-app-system-acceptance-149).
-Camera-to-model integration is tracked in #141/#142.
+
+## Live path acceptance (#142)
+
+`analyzer_tc_live_e2e` runs the real `observation.tc` through `tacc` and
+`tacvm --config` against the fake detector helper and fixed device providers,
+with a separate minimal `.tc` IPC test receiver, not the graphical Map. It checks
+the received Observations against
+an independent implementation of `spec/analyzer-observation.md`: coordinates,
+confidence, exact field set, one shared timestamp per frame and socket cleanup.
+
+Failure behavior, each case bounded in time and sending no Observation:
+
+| Situation | Analyzer result |
+| --- | --- |
+| Empty detector frame | `analyzer-sent 0`, exit status 0 |
+| Map not listening | `analyzer-sent -1`, exit status 0, diagnostic on stderr |
+| Position or heading unavailable | `analyzer-location-unavailable` / `analyzer-heading-unavailable`, exit status 0 |
+| Empty `observerId` | `analyzer-missing-observer`, exit status 0 |
+| Camera error (`CAMERA_UNAVAILABLE`, `DETECTION_FAILED`) | Runtime error, the Analyzer process ends with a nonzero status |
+
+A camera failure ends the process because `.tc` has no way to catch a Runtime
+error (`spec/runtime-api.md`). A supervisor, not the Analyzer, must restart it.
+Surviving a camera failure inside one process needs a language/VM decision.
+
+```bash
+ctest --test-dir build -R '^analyzer_tc_(observation|ipc|live)_e2e$' --output-on-failure
+```
+
+## Not done: AI recognition in `.tc` (#142, #141)
+
+PR #174 (#141) is merged and implements `vision.recognize()` and
+`vision.status(result)` as documented in `spec/runtime-api.md`. The still-image
+interface remains marked as proposed for owner review in that specification.
+`vision_tc_e2e` verifies the Runtime interface with a deterministic helper.
+The Analyzer source does not call it yet, and a real provider request through
+Runtime remains to be verified separately (see `docs/vision/openrouter-integration.md`).
+This PR does not complete #142. The graphical Map integration is covered separately
+by `tactical_system_e2e` and `map_tc_client_e2e`.
