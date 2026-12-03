@@ -6,7 +6,7 @@
 // in spec/analyzer-observation-vectors.json.
 //
 // The same file now assembles and sends calculated Observations over Runtime IPC.
-// Live camera/position sources and AI recognition remain in Sprint 5 (#142).
+// A configured launch uses the existing Runtime device and detector providers.
 
 // ---- Constants of spec/analyzer-observation.md ----
 
@@ -471,6 +471,11 @@ fun vector16(): Int {
 }
 
 fun main() {
+    const config: String = runtime.launchConfig();
+    if (config != "") {
+        observeOnce(json.getString(config, "observerId"));
+        return;
+    }
     let failures: Int = 0;
     failures = failures + vector01();
     failures = failures + vector02();
@@ -494,6 +499,25 @@ fun main() {
         runtime.log("analyzer-observation-failed");
     }
     runtime.log(fixtureDelivery());
+}
+
+fun observeOnce(observerId: String) {
+    if (observerId == "") {
+        runtime.log("analyzer-missing-observer");
+        return;
+    }
+    if (location.read(1000) != 0) {
+        runtime.log("analyzer-location-unavailable");
+        return;
+    }
+    if (orientation.read(1000) != 0) {
+        runtime.log("analyzer-heading-unavailable");
+        return;
+    }
+    const sent: Int = transmitDetections(camera.detectMarkers(), observerId, time.nowMs(),
+                                         true, location.latitude(), location.longitude(),
+                                         true, orientation.heading());
+    runtime.log(text.concat("analyzer-sent ", text.fromInt(sent)));
 }
 
 

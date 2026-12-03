@@ -22,7 +22,7 @@ func TestSystemSmoke(t *testing.T) {
 	}
 	buildCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	b, err := buildComponents(buildCtx, root, t.TempDir())
+	b, err := buildComponents(buildCtx, root, t.TempDir(), true)
 	if err != nil {
 		t.Fatal(err)
 	}

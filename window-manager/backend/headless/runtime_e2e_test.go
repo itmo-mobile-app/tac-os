@@ -1,9 +1,12 @@
 package headless
 
 import (
+	"bufio"
 	"context"
+	"fmt"
 	"image/color"
 	"image/png"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,8 +16,87 @@ import (
 	"time"
 
 	"github.com/itmo-mobile-app/tac-os/window-manager/backend"
+	"github.com/itmo-mobile-app/tac-os/window-manager/protocol"
 	"github.com/itmo-mobile-app/tac-os/window-manager/server"
 )
+
+func TestRuntimeWindowCloseDuringFrame(t *testing.T) {
+	runner, bytecode := os.Getenv("TACOS_RUNTIME_E2E_RUNNER"), os.Getenv("TACOS_RUNTIME_E2E_BYTECODE")
+	if runner == "" && bytecode == "" {
+		t.Skip("requires Runtime/VM binaries from CTest")
+	}
+	dir, err := os.MkdirTemp("/tmp", "tac-wm-close-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	listen := func(name string) *net.UnixListener {
+		path := filepath.Join(dir, name)
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		_ = listener.SetDeadline(time.Now().Add(5 * time.Second))
+		return listener
+	}
+	commands, events := listen("commands"), listen("events")
+	done := make(chan error, 1)
+	go func() { done <- closeDuringFrame(commands, events) }()
+	logs, vmDone, cancel := startRuntimeRunner(t, ".", runner, bytecode, commands.Addr().String(), events.Addr().String())
+	defer cancel()
+	waitRuntimeExit(t, vmDone)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "window-close-event-ok\nwindow-close-called\n") {
+		t.Fatalf("Runtime lost the close event during drawing:\n%s", logs.String())
+	}
+}
+
+// Reproduce WM's ordering when native close wins the race with a frame command.
+func closeDuringFrame(commands, events *net.UnixListener) error {
+	stream, err := events.AcceptUnix()
+	if err != nil {
+		return err
+	}
+	defer stream.Close()
+	_ = stream.SetWriteDeadline(time.Now().Add(time.Second))
+	if err := protocol.WriteResponse(stream, protocol.Response{OK: true, Message: "subscribed"}); err != nil {
+		return err
+	}
+	for _, command := range []string{"CREATE", "BEGIN_FRAME", "DRAW_IMAGE", "DRAW_CIRCLE", "PRESENT", "SHOW"} {
+		conn, err := commands.AcceptUnix()
+		if err != nil {
+			return err
+		}
+		_ = conn.SetDeadline(time.Now().Add(time.Second))
+		err = func() error {
+			defer conn.Close()
+			request, err := protocol.ReadRequest(bufio.NewReader(conn))
+			if err != nil {
+				return err
+			}
+			if request.Command != command {
+				return fmt.Errorf("command: got %s, want %s", request.Command, command)
+			}
+			if command == "CREATE" {
+				return protocol.WriteResponse(conn, protocol.Response{OK: true})
+			}
+			if command == "BEGIN_FRAME" {
+				closed := protocol.Response{OK: true, Event: "window_close", WindowID: "map"}
+				if err := protocol.WriteResponse(stream, closed); err != nil {
+					return err
+				}
+			}
+			return protocol.WriteResponse(conn, protocol.Response{Message: "no window; send CREATE first"})
+		}()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // runtimeEventBackend uses the production headless renderer but lets the test
 // inject the same window_close event that a graphical backend emits on user close.

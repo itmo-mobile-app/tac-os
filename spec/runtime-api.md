@@ -1,6 +1,6 @@
 # Runtime API specification
 
-Status: the minimal #127 data-helper and #128 VM-facing Runtime contracts were approved by the project coordinator on 19 November 2026 (issues #127/#128). Existing device, Broker and WM operations are implemented; the additional `runtime.ipc_poll`/`runtime.ipc_message` calls are approved for implementation, but do not exist yet.
+Status: the minimal #127 data-helper and #128 VM-facing Runtime contracts were approved by the project coordinator on 19 November 2026 (issues #127/#128). The bounded IPC calls are implemented for the two-client system test (#149).
 
 This document defines the VM-facing Runtime boundary. IPC and Broker wire protocols are documented separately in `spec/ipc.md` and `spec/broker-protocol.md`.
 
@@ -43,6 +43,13 @@ runtime.log(message: String)
 Writes `message` followed by a newline (`\n`) to the process's standard output and returns `Int 0` (it
 has no meaningful result).
 This is the minimal function needed for the first Compiler → VM → Runtime integration test.
+
+## Application launch configuration (#149)
+
+`runtime.launchConfig() -> String` returns the app-specific JSON object supplied
+by the VM host. It returns an empty String when the host supplies no app
+configuration. Each Runtime owns its own immutable launch settings during
+execution. See [the VM CLI contract](vm-execution.md#configured-cli-execution).
 
 ## Camera API contract
 
@@ -131,9 +138,8 @@ runtime.ipc_send(message: String) -> Int
 
 ### runtime.ipc_listen()
 
-Creates a Unix-domain stream socket at:
-
-`/tmp/tac-os-analyzer-map.sock`
+Creates a Unix-domain stream socket at the host's configured IPC path. The
+default is `/tmp/tac-os-analyzer-map.sock`.
 
 Map uses this function to start listening for
 Analyzer connections.
@@ -320,9 +326,11 @@ and receiving a response. Event connection establishment is nonblocking
 and fails if it cannot complete immediately. Subscription confirmation
 is awaited for up to 1000 ms.
 
-Transport failures, rejected commands and malformed JSON are errors,
-not successful return values. There is no automatic command retry.
-An event-stream disconnection is an error, not a window-close event.
+Transport failures, rejected commands and malformed JSON produce errors.
+When WM closes a window during drawing, it sends `window_close` before
+rejecting the next frame command. Runtime abandons that frame on the confirmed
+close event and retains the event for the application's next poll. There is no
+automatic command retry. An event-stream disconnection remains an error.
 
 ### Lifecycle and ownership
 
@@ -360,7 +368,7 @@ The test checks background and Target pixels, a simulated native close
 event, explicit closure, a second application launch against the same WM,
 and removal of both socket paths after WM shutdown.
 
-## Additional Runtime interfaces (#128; approved contract, implementation pending)
+## Additional Runtime interfaces (#128)
 
 The device #134, Broker #135 and window #136 operations above are implemented
 and covered by component integration tests. Project approval of the remaining
@@ -368,7 +376,7 @@ minimal interfaces is recorded in #128. Recovery from malformed transport frames
 single-threaded Map scheduling, and long-running resource bounds still need
 implementation and system-level verification in #143/#145.
 
-### Bounded local IPC for the Map loop (approved, not implemented)
+### Bounded local IPC for the Map loop
 
 The existing `runtime.ipc_receive()` deliberately waits indefinitely while idle;
 calling it in Map's only event loop would prevent Broker polling and native close
@@ -388,7 +396,10 @@ existing five-second partial-message inactivity timeout across calls. A polling
 timeout is idle result 0 and never extends that inactivity deadline by itself.
 Do not mix `ipc_poll` and `ipc_receive` on one Runtime; this is a programming error.
 No acknowledgement, new wire message, extra listener or automatic resend is added.
-This interface was approved on 19 November 2026. It is **not implemented** at this time. Track implementation and recovery testing in #143/#145.
+The timeout accepts `0..1000` milliseconds. An argument outside that range,
+polling before `ipc_listen`, or calling `ipc_message` without a successful
+current poll produces a RuntimeError. The tactical system test checks recovery
+from an invalid IPC frame followed by a valid Analyzer observation.
 
 ### Decision and verification record
 
@@ -420,7 +431,6 @@ camera schema changes and a general exception system are outside this proposal.
 implemented Compiler/Runtime helpers from #132 and the two status-returning
 schema validators from #167 (see #127). Tests include `runtime_data_helpers`
 and `data_tc_e2e`. No additional individual owner sign-offs are required.
-This approval does not make malformed IPC frames recoverable in the final Map.
 Selection rationale and source examples are in
 [`language.md`](language.md#observation-and-target-data-access-127-approved).
 
@@ -471,12 +481,8 @@ drops the update and retains the previously accepted state. The legacy
 getters remain fail-fast if called on unchecked data; no general `try`
 syntax, new value kind, JSON DOM or schema-changing wire format is added.
 
-This validates *returned Broker payload Strings* in a Map loop. A
-malformed Analyzer IPC frame currently fails inside the blocking
-`runtime.ipc_receive()` before returning a String. To recover from that
-error as well, the additive `runtime.ipc_poll`/`runtime.ipc_message`
-proposal in #128 must be implemented independently and tested. This
-increment does not claim that the final Map event loop is already resilient.
+Map validates returned Broker payloads with `json.validateTarget` and receives
+validated Analyzer frames through the bounded IPC calls above.
 
 #### Supported JSON subset
 
@@ -551,10 +557,6 @@ VM/Runtime owned `std::string` values with RAII; no GC, new bytecode opcodes
 or general exception syntax is authorized. The 65,536-byte and 72-element
 per-call limits are accepted for this increment. This is a contract decision,
 not a guarantee of bounded total live memory for a long-running Map.
-
-Remaining work is tracked separately: `runtime.ipc_poll`/`ipc_message` from
-Issue #128 must be implemented and exercised with malformed transport frames in
-issues #143/#145. The previous `runtime.ipc_receive` fatal-error behavior is unchanged.
 
 See [`data-contract-review.md`](../docs/data-contract-review.md) for the
 project approval decision and acceptance vectors. #128 owns device/time, networking and WM calls;

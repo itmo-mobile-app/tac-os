@@ -1,6 +1,5 @@
-// First Map screen (#139). Window calls require the implementation in #136.
-// One fixed Target, represented by the five existing data-model fields.
-// The image path is relative to WM's working directory, not the VM's.
+// Tactical Map. The unconfigured entry preserves the original window fixture.
+// Image paths are resolved by the Window Manager.
 
 fun contains(latitude: Float, longitude: Float): Bool {
     if (latitude < 59.9490) { return false; }
@@ -24,7 +23,7 @@ fun roundedPixel(value: Float, size: Int): Int {
     return pixel;
 }
 
-fun main() {
+fun windowFixture() {
     const targetId: String = "17";
     const latitude: Float = 59.9500;
     const longitude: Float = 30.3110;
@@ -39,15 +38,7 @@ fun main() {
     window.beginFrame(255, 255, 255, 255);
     window.drawImage("../../../app/map/assets/test-map.png", 0, 0, 960, 640);
 
-    // Reject outside targets before rounding/clamping; never pull them inside.
-    if (contains(latitude, longitude)) {
-        const x: Float = (longitude - 30.3080) / (30.3140 - 30.3080) * 960.0;
-        const y: Float = (59.9510 - latitude) / (59.9510 - 59.9490) * 640.0;
-        const px: Int = roundedPixel(x, 960);
-        const py: Int = roundedPixel(y, 640);
-        const alpha: Int = roundedPixel(255.0 * (0.25 + 0.75 * probability), 256);
-        window.drawCircle(px, py, 13, 255, 255, 255, 255);
-        window.drawCircle(px, py, 10, 196, 72, 48, alpha);
+    if (drawMarker(latitude, longitude, probability, false)) {
         runtime.log(targetId);
         runtime.log("target-visible");
     } else {
@@ -70,6 +61,186 @@ fun main() {
             if (polls >= closeAfterPolls) { running = false; }
         }
     }
+    window.close();
+    runtime.log("map-closed");
+}
+
+fun drawMarker(latitude: Float, longitude: Float, probability: Float, local: Bool): Bool {
+    if (!contains(latitude, longitude)) { return false; }
+    const x: Float = (longitude - 30.3080) / (30.3140 - 30.3080) * 960.0;
+    const y: Float = (59.9510 - latitude) / (59.9510 - 59.9490) * 640.0;
+    const px: Int = roundedPixel(x, 960);
+    const py: Int = roundedPixel(y, 640);
+    const alpha: Int = roundedPixel(255.0 * (0.25 + 0.75 * probability), 256);
+    window.drawCircle(px, py, 13, 255, 255, 255, 255);
+    if (local) {
+        window.drawCircle(px, py, 10, 52, 124, 170, alpha);
+    } else {
+        window.drawCircle(px, py, 10, 196, 72, 48, alpha);
+    }
+    return true;
+}
+
+fun appendObject(array: String, object: String): String {
+    if (array == "[") { return text.concat(array, object); }
+    return text.concat(text.concat(array, ","), object);
+}
+
+// Marker IDs are in 0..71. Keep one bounded record per ID.
+fun acceptsMarker(id: String): Bool {
+    let marker: Int = 0;
+    while (marker < 72) {
+        if (id == text.fromInt(marker)) { return true; }
+        marker = marker + 1;
+    }
+    return false;
+}
+
+fun putMarker(state: String, id: String, data: String): String {
+    let updated: String = "[";
+    const count: Int = json.arrayLength(state);
+    let index: Int = 0;
+    while (index < count) {
+        const previous: String = json.arrayObject(state, index);
+        if (json.getString(previous, "targetId") != id) {
+            updated = appendObject(updated, previous);
+        }
+        index = index + 1;
+    }
+    return text.concat(appendObject(updated, data), "]");
+}
+
+fun localMarker(observation: String, id: String): String {
+    let data: String = text.concat("{\"targetId\":", json.quote(id));
+    data = text.concat(data, ",\"latitude\":");
+    data = text.concat(data, text.fromFloat(json.getFloat(observation, "latitude")));
+    data = text.concat(data, ",\"longitude\":");
+    data = text.concat(data, text.fromFloat(json.getFloat(observation, "longitude")));
+    data = text.concat(data, ",\"probability\":");
+    data = text.concat(data, text.fromFloat(json.getFloat(observation, "confidence")));
+    data = text.concat(data, ",\"lastSeenAt\":");
+    data = text.concat(data, text.fromInt(json.getInt(observation, "timestamp")));
+    return text.concat(data, "}");
+}
+
+fun brokerObservation(observation: String, id: String): String {
+    let data: String = text.concat("{\"targetId\":", json.quote(id));
+    data = text.concat(data, ",\"observerId\":");
+    data = text.concat(data, json.quote(json.getString(observation, "observerId")));
+    data = text.concat(data, ",\"latitude\":");
+    data = text.concat(data, text.fromFloat(json.getFloat(observation, "latitude")));
+    data = text.concat(data, ",\"longitude\":");
+    data = text.concat(data, text.fromFloat(json.getFloat(observation, "longitude")));
+    data = text.concat(data, ",\"confidence\":");
+    data = text.concat(data, text.fromFloat(json.getFloat(observation, "confidence")));
+    data = text.concat(data, ",\"timestamp\":");
+    data = text.concat(data, text.fromInt(json.getInt(observation, "timestamp")));
+    return text.concat(data, "}");
+}
+
+fun redraw(image: String, localMarkers: String, networkMarkers: String, offline: Bool) {
+    window.beginFrame(255, 255, 255, 255);
+    window.drawImage(image, 0, 0, 960, 640);
+    drawMarkers(networkMarkers, false);
+    drawMarkers(localMarkers, true);
+    if (offline) { window.drawCircle(16, 16, 6, 250, 182, 38, 255); }
+    window.present();
+}
+
+fun drawMarkers(state: String, local: Bool) {
+    const count: Int = json.arrayLength(state);
+    let index: Int = 0;
+    while (index < count) {
+        const target: String = json.arrayObject(state, index);
+        drawMarker(json.getFloat(target, "latitude"), json.getFloat(target, "longitude"),
+                   json.getFloat(target, "probability"), local);
+        index = index + 1;
+    }
+}
+
+fun clearLocal(state: String, id: String, lastSeenAt: Int): String {
+    let pending: String = "[";
+    const count: Int = json.arrayLength(state);
+    let index: Int = 0;
+    while (index < count) {
+        const observation: String = json.arrayObject(state, index);
+        if (json.getString(observation, "targetId") != id) {
+            pending = appendObject(pending, observation);
+        } else if (json.getInt(observation, "lastSeenAt") > lastSeenAt) {
+            pending = appendObject(pending, observation);
+        }
+        index = index + 1;
+    }
+    return text.concat(pending, "]");
+}
+
+fun connectBroker(address: String, port: Int): Bool {
+    if (broker.connect(address, port, 500) != 0) { return false; }
+    return broker.subscribe("targets.updated") == 0;
+}
+
+fun markOffline() {
+    broker.close();
+    runtime.log("map-broker-offline");
+}
+
+fun main() {
+    const config: String = runtime.launchConfig();
+    if (config == "") {
+        windowFixture();
+        return;
+    }
+    const image: String = json.getString(config, "image");
+    let online: Bool = connectBroker(json.getString(config, "brokerHost"),
+                                    json.getInt(config, "brokerPort"));
+    let local: String = "[]";
+    let targets: String = "[]";
+    runtime.ipc_listen();
+    window.create("Tactical Map (.tc)", 960, 640);
+    redraw(image, local, targets, !online);
+    window.show();
+    if (!online) { markOffline(); }
+    runtime.log("map-ready");
+
+    while (window.pollEvent(0) != "window_close") {
+        if (runtime.ipc_poll(25) == 1) {
+            const observation: String = runtime.ipc_message();
+            const id: String = json.getString(observation, "targetId");
+            if (acceptsMarker(id)) {
+                local = putMarker(local, id, localMarker(observation, id));
+                // Present local evidence before forwarding it to the server.
+                redraw(image, local, targets, !online);
+                if (online) {
+                    if (broker.publish("observations", brokerObservation(observation, id)) != 0) {
+                        online = false;
+                        markOffline();
+                        redraw(image, local, targets, true);
+                    }
+                }
+            }
+        }
+        if (online) {
+            const status: Int = broker.receive(0);
+            if (status < 0) {
+                online = false;
+                markOffline();
+                redraw(image, local, targets, true);
+            } else if (status == 1) {
+                const target: String = broker.payload();
+                if (broker.topic() == "targets.updated") {
+                    if (json.validateTarget(target) == 1) {
+                        const id: String = json.getString(target, "targetId");
+                        if (acceptsMarker(id)) {
+                            targets = putMarker(targets, id, target);
+                            local = clearLocal(local, id, json.getInt(target, "lastSeenAt"));
+                            redraw(image, local, targets, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    broker.close();
     window.close();
     runtime.log("map-closed");
 }

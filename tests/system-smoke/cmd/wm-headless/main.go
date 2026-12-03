@@ -1,29 +1,98 @@
-// wm-headless only configures the production server's two private socket paths.
+// wm-headless configures the production server and can record its accepted draws.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/itmo-mobile-app/tac-os/window-manager/backend"
 	"github.com/itmo-mobile-app/tac-os/window-manager/backend/headless"
 	"github.com/itmo-mobile-app/tac-os/window-manager/server"
 )
 
+type circle struct {
+	X, Y, Radius int
+	Color        backend.Color
+}
+
+type observedBackend struct {
+	backend.Backend
+	closeRequests <-chan os.Signal
+}
+
+func (b observedBackend) Create(cfg backend.WindowConfig) (backend.Window, error) {
+	w, err := b.Backend.Create(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &observedWindow{Window: w, DrawingWindow: w.(backend.DrawingWindow), closeRequests: b.closeRequests}, nil
+}
+
+type observedWindow struct {
+	backend.Window
+	backend.DrawingWindow
+	closeRequests <-chan os.Signal
+	circles       []circle
+}
+
+func (w *observedWindow) PollEvents() ([]string, error) {
+	select {
+	case <-w.closeRequests:
+		return []string{"window_close"}, nil
+	default:
+		return w.Window.PollEvents()
+	}
+}
+
+func (w *observedWindow) BeginFrame(color backend.Color) error {
+	w.circles = w.circles[:0]
+	return w.DrawingWindow.BeginFrame(color)
+}
+
+func (w *observedWindow) DrawCircle(x, y, radius int, color backend.Color) error {
+	if err := w.DrawingWindow.DrawCircle(x, y, radius, color); err != nil {
+		return err
+	}
+	w.circles = append(w.circles, circle{x, y, radius, color})
+	return nil
+}
+
+func (w *observedWindow) Present() error {
+	if err := w.DrawingWindow.Present(); err != nil {
+		return err
+	}
+	frame, err := json.Marshal(w.circles)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(os.Stdout, "frame", string(frame))
+	return err
+}
+
 func main() {
 	command := flag.String("socket", "", "Command socket path (required)")
 	events := flag.String("events", "", "Event socket path (required)")
+	trace := flag.Bool("trace-frames", false, "Record presented circles and simulate native close on SIGUSR1")
 	flag.Parse()
 	if *command == "" || *events == "" || *command == *events || flag.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: wm-headless -socket PATH -events OTHER_PATH")
+		fmt.Fprintln(os.Stderr, "usage: wm-headless -socket PATH -events OTHER_PATH [-trace-frames]")
 		os.Exit(2)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	wm := server.Server{SocketPath: *command, EventSocketPath: *events, Backend: headless.New()}
+	var renderer backend.Backend = headless.New()
+	if *trace {
+		closeRequests := make(chan os.Signal, 1)
+		signal.Notify(closeRequests, syscall.SIGUSR1)
+		defer signal.Stop(closeRequests)
+		renderer = observedBackend{renderer, closeRequests}
+	}
+	wm := server.Server{SocketPath: *command, EventSocketPath: *events, Backend: renderer}
 	if err := wm.Run(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "wm-headless:", err)
 		os.Exit(1)

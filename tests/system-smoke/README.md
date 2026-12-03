@@ -1,5 +1,43 @@
 # Linux system smoke-test
 
+## Tactical App system acceptance (#149)
+
+From the repository root on Linux, with JDK 17, Go 1.22+, CMake 3.20+, a C/C++
+toolchain and Python 3 installed, run:
+
+```sh
+bash tests/system-smoke/run-tactical-e2e.sh
+```
+
+The command builds the compiler and VM, uses `tacc` to compile the checked-in
+Analyzer and Map, and launches two independent pairs of `tacvm` processes.
+Each pair has its own IPC listener and headless Window Manager. The Runtime's
+test camera helper supplies synthetic detections and its device provider
+supplies fixed poses. Both Maps connect to the same Broker, Target Service
+and file-backed DBMS. The same test runs in the Linux Build workflow through
+CTest as `tactical_system_e2e`.
+
+The runner observes the Broker and the accepted draw commands from the headless
+WM. It verifies local rendering before the server update, increasing marker
+opacity after the second observer and decreasing opacity on a timer with the
+same `lastSeenAt`. It reads both observations and the aggregated target via SQL
+before and after restarting the DBMS on the same file. It stops Broker and
+checks that both `.tc` Maps retain their markers, indicate the disconnection,
+and handle a window-close event. Failures include child logs. All sockets,
+processes and temporary DBMS data belong to the run.
+
+### Manual vision verification
+
+The public CI scenario runs offline with synthetic camera input. For the
+separate provider check, use a permitted image or the approved fixtures in
+the [vision instructions](../../tools/openrouter-vision/README.md#running-one-consented-image).
+Set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` locally. Record the fixture ID,
+model and result status in the demonstration evidence. This verifies model
+inference through the existing standalone CLI. Camera-to-model integration
+is tracked in [#141](https://github.com/itmo-mobile-app/tac-os/issues/141).
+
+## Platform smoke-test
+
 Black-box verification for issue #100. The runner builds and starts the existing
 Broker, Target Service, Go Map demo, and production Window Manager with its
 headless backend. It does not change their implementation or public contracts.
@@ -252,3 +290,20 @@ GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -tags server_e2e -race -run '^
 ```
 
 The command's exit status is significant; a log file does not imply a passing run.
+
+## DBMS restart acceptance (#147)
+
+`TestDBMSRestartE2E` reuses the `server_e2e` fixtures to check real Target Service
+rows across DBMS restarts, with orderly and abrupt termination, invalid SQL,
+corrupt snapshot copies, int64/REAL preservation and socket cleanup:
+
+```sh
+GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -tags server_e2e -race \
+  -run '^TestDBMSRestartE2E$' -count=1 -timeout 5m -v .
+```
+
+The Server acceptance E2E workflow runs it explicitly. Full instructions and
+ambiguous-write checks are in [DBMS restart verification](../../docs/testing/dbms-restart.md).
+The Target Service is stopped before the DBMS restart; no new observations are
+published before checking restored rows. Restarting/reconstructing Target Service
+itself remains #148. Untagged green tests do not substitute for this scenario.
