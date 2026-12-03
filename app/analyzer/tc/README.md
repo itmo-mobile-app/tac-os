@@ -55,4 +55,37 @@ position, heading, camera detections and time through Runtime, and sends one
 batch of calculated observations. The two-client test selects the existing
 synthetic detector and device providers and uses a separate IPC path for
 each client. See the [Linux system test](../../../tests/system-smoke/README.md#tactical-app-system-acceptance-149).
-Camera-to-model integration is tracked in #141/#142.
+
+## Live path acceptance (#142)
+
+`analyzer_tc_live_e2e` runs the real `observation.tc` through `tacc` and
+`tacvm --config` against the fake detector helper and fixed device providers,
+with a separate `.tc` Map receiver. It checks the received Observations against
+an independent implementation of `spec/analyzer-observation.md`: coordinates,
+confidence, exact field set, one shared timestamp per frame and socket cleanup.
+
+Failure behavior, each case bounded in time and sending no Observation:
+
+| Situation | Analyzer result |
+| --- | --- |
+| Empty detector frame | `analyzer-sent 0`, exit status 0 |
+| Map not listening | `analyzer-sent -1`, exit status 0, diagnostic on stderr |
+| Position or heading unavailable | `analyzer-location-unavailable` / `analyzer-heading-unavailable`, exit status 0 |
+| Empty `observerId` | `analyzer-missing-observer`, exit status 0 |
+| Camera error (`CAMERA_UNAVAILABLE`, `DETECTION_FAILED`) | Runtime error, the Analyzer process ends with a nonzero status |
+
+A camera failure ends the process because `.tc` has no way to catch a Runtime
+error (`spec/runtime-api.md`). A supervisor, not the Analyzer, must restart it.
+Surviving a camera failure inside one process needs a language/VM decision.
+
+```bash
+ctest --test-dir build -R '^analyzer_tc_(observation|ipc|live)_e2e$' --output-on-failure
+```
+
+## Not done: AI recognition in `.tc` (#142, #141)
+
+There is no Runtime call that returns an AI result to `.tc`; the interface is
+owned by #141 and is not approved or implemented. The OpenRouter PoC in
+`tools/openrouter-vision` is verified separately (`docs/vision/openrouter-integration.md`).
+Analyzer therefore creates Observations only from ArUco detections, as required
+by the vision document: an AI `present` result alone never creates an Observation.
