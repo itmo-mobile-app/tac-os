@@ -1,0 +1,45 @@
+{
+  "backend": "real SDL2/X11 WM",
+  "analyzerExit": 0,
+  "mapExit": 0,
+  "sameWindow": true,
+  "nativeClose": true,
+  "wmSurvivedMap": true,
+  "socketsRemoved": true,
+  "targets": {
+    "7": {
+      "targetId": "7",
+      "latitude": 59.9505,
+      "longitude": 30.3095,
+      "probability": 0.9,
+      "lastSeenAt": 1796287859329
+    },
+    "17": {
+      "targetId": "17",
+      "latitude": 59.94950000000001,
+      "longitude": 30.3125,
+      "probability": 0.1999907582511239,
+      "lastSeenAt": 1796287859329
+    },
+    "23": {
+      "targetId": "23",
+      "latitude": 59.95,
+      "longitude": 30.310999999999996,
+      "probability": 0.5499491715555681,
+      "lastSeenAt": 1796287859329
+    }
+  },
+  "screenshots": [
+    "local.png",
+    "network.png",
+    "stale.png"
+  ],
+  "date": "2026-12-03",
+  "integrationBase": "482fda21cd1e47fadabb499f10e4dfcc9f0f3c8b",
+  "mapSourceSHA256": "5ee160dcfcc4dd3fb96e6b56fc319268934c42eefb2277f43ab5c1e22fae5c6c",
+  "capturesSHA256": {
+    "local.png": "1742ef2897398cc94cd238ad1328865be838806556b390526ca7880c1e8f7b97",
+    "network.png": "73b3b00c6bb77af56dc681ffcc441ccbf173d206fcf759d8cd400662b2edf497",
+    "stale.png": "a9ef1a739709e423f74962d5f6b9e62f511d1c1b3cdca1e2cdc98b7a4430031d"
+  }
+}

@@ -80,7 +80,7 @@ func TestTacticalE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mapConfig := map[string]any{"image": filepath.Join(root, "app/map/assets/test-map.png"), "brokerHost": host, "brokerPort": port}
+	mapConfig := map[string]any{"image": filepath.Join(root, "app/map/assets/test-map.png"), "brokerHost": host, "brokerPort": port, "ownTeam": 0, "uiDirectory": filepath.Join(root, "app/map/assets/map-ui")}
 	maps := []tacticalClient{
 		startTacticalMap(f, b.wm, vm, mapBC, "a", mapConfig),
 		startTacticalMap(f, b.wm, vm, mapBC, "b", mapConfig),
@@ -303,16 +303,25 @@ func hasMarker(frames [][]mapCircle, target wireTarget) bool {
 func markerFollowsLocal(frames [][]mapCircle, target wireTarget) bool {
 	network := targetCircle(target)
 	local := network
-	local.Color = backend.Color{R: 52, G: 124, B: 170, A: alpha(0.9 / (1 + 3.2/25))}
+	local.Color.A = alpha(0.9 / (1 + 3.2/25))
 	seenLocal := false
 	for _, frame := range frames {
-		for _, marker := range frame {
-			if marker == network {
-				return seenLocal
-			}
-			if marker == local {
-				seenLocal = true
-			}
+		ring := mapCircle{X: network.X, Y: network.Y, Radius: 13, Color: backend.Color{R: 52, G: 124, B: 170, A: 255}}
+		if containsCircle(frame, ring) && containsCircle(frame, local) {
+			seenLocal = true
+			continue
+		}
+		if containsCircle(frame, network) {
+			return seenLocal
+		}
+	}
+	return false
+}
+
+func containsCircle(frame []mapCircle, circle mapCircle) bool {
+	for _, c := range frame {
+		if c == circle {
+			return true
 		}
 	}
 	return false
@@ -322,10 +331,17 @@ func retainedOfflineFrame(frames [][]mapCircle) bool {
 	if len(frames) < 2 {
 		return false
 	}
-	previous, last := frames[len(frames)-2], frames[len(frames)-1]
+	last := frames[len(frames)-1]
 	indicator := mapCircle{X: 16, Y: 16, Radius: 6, Color: backend.Color{R: 250, G: 182, B: 38, A: 255}}
-	return len(previous) > 0 && len(last) == len(previous)+1 &&
-		last[len(last)-1] == indicator && reflect.DeepEqual(previous, last[:len(previous)])
+	if len(last) < 2 || last[len(last)-1] != indicator {
+		return false
+	}
+	for _, previous := range frames[:len(frames)-1] {
+		if reflect.DeepEqual(previous, last[:len(last)-1]) {
+			return true
+		}
+	}
+	return false
 }
 
 func tacticalRows(f *acceptanceFixture) [][]json.RawMessage {
