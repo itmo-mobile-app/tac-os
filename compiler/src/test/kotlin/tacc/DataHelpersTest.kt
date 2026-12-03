@@ -129,6 +129,24 @@ class DataHelpersTest {
             "argument 2 of 'json.validateObservation' must be Int, found String")
     }
 
+    @Test
+    fun configuredRuntimeCallsCompileWithExistingAbi() {
+        val module = Module.read(compile(inMain("""
+            const config: String = runtime.launchConfig();
+            const status: Int = runtime.ipc_poll(25);
+            if (status == 1) { runtime.log(runtime.ipc_message()); }
+            runtime.log(config);
+        """.trimIndent())))
+        val calls = module.functions.flatMap { fn -> disassemble(module, fn.name) }
+        assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.launchConfig, 0") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.ipc_poll, 1") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.ipc_message, 0") })
+        rejects(inMain("runtime.ipc_poll(1.0);"),
+            "argument 1 of 'runtime.ipc_poll' must be Int, found Float")
+        rejects(inMain("runtime.ipc_message(1);"),
+            "'runtime.ipc_message' expects 0 argument(s), found 1")
+    }
+
     // ---- Negative ----
 
     @Test
