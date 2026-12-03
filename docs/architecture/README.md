@@ -29,8 +29,8 @@ marker, detection, observation, target, event, value, component and process.
 | [6. Code](6-code.svg): How does VM call Runtime? | Functions/modules and a single process boundary; solid call arrows, dashed return arrows | **Imperative, synchronous call/return** inside one `tacvm` execution (with bytecode dispatch); not an inter-process transport. The example illustrates only `runtime.log` | Actual CPU computes, writes to stdout. OS scheduling, VM parallel contexts and physical display of stdout are outside this diagram |
 
 None of these static diagrams by itself proves that a complete Tactical App has
-been implemented. The configured `.tc` Analyzer and Map are exercised in #172,
-#175 and #176; the Go Map remains a regression prototype. The process and
+been implemented. The configured `.tc` Analyzer and Map are exercised in
+PRs #172, #175 and #176; the Go Map remains a regression prototype. The process and
 platform SVGs depict the offline ArUco topology. The optional authorized-image
 Go vision helper and external OpenRouter service (#174) are deliberately outside
 that offline view; their separate path is documented in
