@@ -48,6 +48,9 @@ type acceptanceFixture struct {
 	db      string
 	peer    net.Conn
 	events  chan brokerEvent
+
+	// Retain stopped processes in the suite for diagnostics and cleanup.
+	retired map[*process]bool
 }
 
 func TestServerE2E(t *testing.T) {
@@ -298,9 +301,30 @@ func (f *acceptanceFixture) subscribe() {
 	}
 }
 
+// stopForRestart retires only an explicitly stopped, successfully exited process.
+func (f *acceptanceFixture) stopForRestart(p *process) {
+	f.t.Helper()
+	if err := p.alive(); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := p.stop(); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := p.wait(f.ctx); err != nil {
+		f.t.Fatalf("restart shutdown of %s: %v\n%s", p.name, err, p.logs.String())
+	}
+	if f.retired == nil {
+		f.retired = make(map[*process]bool)
+	}
+	f.retired[p] = true
+}
+
 func (f *acceptanceFixture) write(line string) {
 	f.t.Helper()
 	for _, p := range f.s.processes {
+		if f.retired[p] {
+			continue
+		}
 		if err := p.alive(); err != nil {
 			f.t.Fatal(err)
 		}

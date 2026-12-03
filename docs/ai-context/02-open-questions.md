@@ -156,7 +156,10 @@ selection, probability, time decay, duplicate and stale-handling rules are
 specified in `spec/target-aggregation.md` (issue #91, pending PR review).
 Remaining open:
 
-- Durable per-observer history and recovery across Target Service restarts.
+- Review the bounded #148 restart policy in `spec/target-aggregation.md`: persisted
+  normalized timestamps, single service, legacy schema rejection and the DBMS
+  response-size limit. General migration, history cleanup and exactly-once
+  delivery remain open.
 - Calibration of clustering radius and decay thresholds using field measurements.
 
 ## DBMS
