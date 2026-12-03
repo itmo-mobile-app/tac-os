@@ -112,6 +112,10 @@ content to the requirements but cannot remove a required platform component.
 - T-3. The project is finished by early December, ideally within two months.
 - T-4. Game rules that are not decided are kept as open questions, not decided implicitly in code.
 
+Implementation evidence and limitations are tracked separately in
+[the Sprint 5 acceptance report](testing/final-acceptance.md). A requirement is not
+considered verified merely because its component exists.
+
 ## Functional requirements
 
 Each requirement lists the components that implement it.
@@ -121,7 +125,7 @@ Each requirement lists the components that implement it.
 | ID | Requirement | Components |
 | --- | --- | --- |
 | FR-1 | A Runtime-managed detector reads camera frames for the app | Runtime, Marker Detector |
-| FR-2 | Demonstrate AI recognition of visible players/targets (C-13); retain ArUco marker IDs, angles and distances via Runtime. AI interface pending. | Analyzer, Runtime, Marker Detector |
+| FR-2 | Demonstrate AI recognition of visible players/targets (C-13); retain ArUco marker IDs, angles and distances via Runtime. Still-image Runtime and Analyzer integration implemented; real-provider acceptance pending. | Analyzer, Runtime, Marker Detector |
 | FR-3 | The detector estimates the camera-relative angle and distance to a marker and exposes them through Runtime | Marker Detector, Runtime, Analyzer |
 | FR-4 | The app reads the device position and orientation | Analyzer, Runtime |
 | FR-5 | The app calculates the target coordinates and creates an `Observation` with a confidence value | Analyzer (`spec/analyzer-observation.md`) |
@@ -137,7 +141,7 @@ Each requirement lists the components that implement it.
 | FR-10 | The Map subscribes to aggregated targets (`targets.updated` topic) and updates the map | Map, Broker |
 | FR-11 | The Map shows every target with its probability and how long ago it was seen | Map, Window Manager |
 | FR-12 | The Map shows the player's own position | Map, Runtime |
-| FR-13 | When the central node is unavailable, the Map keeps the last known targets and shows that the data is stale | Map (behavior not decided, see open questions → "Application") |
+| FR-13 | When the central node is unavailable, the Map keeps the last known targets and shows that the data is stale | Map (Broker disconnect; silent server detection and reconnect remain open) |
 
 ### Central node
 
@@ -194,7 +198,7 @@ These questions affect the requirements above and are tracked in
 
 - which teams participate in a particular match; marker ID-to-team encoding is already fixed ("Application");
 - the tag rule and what happens to a tagged player ("Application");
-- the client behavior when the central node is unavailable, FR-13 ("Application");
+- detection of a silent Target Service behind a connected Broker, reconnection and replay ("Application");
 - calibration of the initial probability and decay parameters after field testing ("Target Service");
 - whether the match history (who saw whom and when) must be kept after the match ("Application");
 - the number of teams in a match and whether every team runs its own central node ("Application");
