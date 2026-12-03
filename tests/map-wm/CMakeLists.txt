@@ -43,3 +43,12 @@ add_test(NAME map_runtime_wm_e2e
 set_tests_properties(map_runtime_wm_e2e PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/window-manager"
     TIMEOUT 60)
+
+# Issue #146: WM failure and bounded-timeout regression.
+add_test(NAME map_runtime_wm_failures_e2e
+    COMMAND python3
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_wm_failures.py"
+        "$<TARGET_FILE:window_runtime_runner>"
+        "${WINDOW_RUNTIME_BYTECODE}")
+
+set_tests_properties(map_runtime_wm_failures_e2e PROPERTIES TIMEOUT 20)
