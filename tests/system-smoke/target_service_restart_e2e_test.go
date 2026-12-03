@@ -42,8 +42,11 @@ func TestTargetServiceRestartE2E(t *testing.T) {
 	f.publish(observation("17", "two", 0.6, stamp))
 	both, at := f.nextTarget("17", acceptanceWait, func(v wireTarget) bool { return v.Probability > first.Probability })
 	checkTarget(t, both, at, stamp, 0.8, 0.6)
-	stopTacticalProcess(t, service)
-	stopTacticalProcess(t, db)
+	f.stopForRestart(service)
+	f.stopForRestart(db)
+	if err := checkAbsent(f.db); err != nil {
+		t.Fatal(err)
+	}
 	startTacticalDBMS(f, b.dbms, data)
 	service = launch("100ms")
 
