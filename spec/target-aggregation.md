@@ -125,7 +125,9 @@ published. No extra `expired` field is introduced.
 
 The calculation and deduplication state may initially be kept in Target
 Service memory. Once its DBMS client is available, Target records can be
-stored through the already specified SQL interface. ### Bounded restart policy (#148, proposed for owner review)
+stored through the already specified SQL interface.
+
+### Bounded restart policy (#148, proposed for owner review)
 
 The internal `observations` SQL table stores the six wire fields and one
 additional `normalized_timestamp INTEGER` in the same INSERT. The extra column
