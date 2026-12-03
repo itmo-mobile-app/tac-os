@@ -12,7 +12,6 @@ it), which this test pins down so that the behavior cannot change silently.
 """
 import json
 import math
-import os
 from pathlib import Path
 import stat
 import subprocess
@@ -89,7 +88,13 @@ def start_map(tacvm, bytecode, directory, ipc):
     config.write_text(json.dumps({"ipcSocket": str(ipc)}), encoding="utf-8")
     process = subprocess.Popen([tacvm, str(bytecode), "--config", str(config)],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    wait_for_socket(process, ipc)
+    try:
+        wait_for_socket(process, ipc)
+    except BaseException:
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=3)
+        raise
     return process
 
 

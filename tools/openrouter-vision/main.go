@@ -52,8 +52,10 @@ type result struct {
 }
 
 type completionResponse struct {
+	Error   json.RawMessage `json:"error"`
 	Choices []struct {
-		Message struct {
+		FinishReason string `json:"finish_reason"`
+		Message      struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
@@ -91,8 +93,8 @@ func parseResult(raw string) (result, error) {
 			return result{}, errors.New("bbox must be an object or null")
 		}
 		for _, k := range []string{"x", "y", "w", "h"} {
-			if _, ok := coords[k]; !ok {
-				return result{}, errors.New("bbox missing coordinate")
+			if value, ok := coords[k]; !ok || string(value) == "null" {
+				return result{}, errors.New("bbox missing numeric coordinate")
 			}
 		}
 	}
@@ -132,7 +134,12 @@ func loadImage(path string) ([]byte, string, error) {
 	if !stat.Mode().IsRegular() || stat.Size() == 0 || stat.Size() > maxImageBytes {
 		return nil, "", fmt.Errorf("image must be a regular file of 1..%d bytes", maxImageBytes)
 	}
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, "", errors.New("cannot open image")
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxImageBytes+1))
 	if err != nil || len(data) == 0 || len(data) > maxImageBytes {
 		return nil, "", errors.New("image read failed or size changed")
 	}
@@ -213,12 +220,20 @@ func recognize(ctx context.Context, client *http.Client, endpoint, apiKey, model
 	if err := json.Unmarshal(reply, &completion); err != nil || len(completion.Choices) == 0 {
 		return result{}, errors.New("invalid API response envelope")
 	}
+	if len(completion.Error) != 0 && string(completion.Error) != "null" {
+		return result{}, errors.New("vision API reported an error")
+	}
+	choice := completion.Choices[0]
+	switch choice.FinishReason {
+	case "error", "length", "content_filter":
+		return result{}, errors.New("vision model did not complete successfully")
+	}
 	// Keep all provider output private. Empty completions are distinct
 	// from a malformed JSON object, and must not count as "absent".
-	if strings.TrimSpace(completion.Choices[0].Message.Content) == "" {
+	if strings.TrimSpace(choice.Message.Content) == "" {
 		return result{}, errors.New("vision model returned empty content (check reasoning and token limit)")
 	}
-	return parseResult(completion.Choices[0].Message.Content)
+	return parseResult(choice.Message.Content)
 }
 
 func run(args []string, output io.Writer) error {
@@ -248,7 +263,12 @@ func run(args []string, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: *timeout}
+	client := &http.Client{
+		Timeout: *timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	res, err := recognize(context.Background(), client, openRouterEndpoint, key, *model, mime, data)
 	if err != nil {
 		return err

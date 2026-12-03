@@ -157,16 +157,13 @@ not measured accuracy. The same constants must be used in tests.
 ## AI recognition boundary
 
 The instructor requires a demonstration of AI-based recognition of players and targets (C-13,
-FR-2). OpenRouter was suggested as a possible vision-model provider; neither it nor any model is
-approved, and the conflict with NFR-1 and C-8 is unresolved (`docs/requirements.md`). Follow-up
-issue #104 prepares the proof of concept and the contract. This document only fixes the boundary
-that the Analyzer calculation needs.
+FR-2). #104/#129 selected OpenRouter for the demonstration. The recorded NFR-1/C-8 exception
+is described in `docs/requirements.md`. #141 implements the still-image handoff for owner review.
 
-| Stays with ArUco | Expected from AI recognition (proposal for #104, not approved) |
+| ArUco | AI recognition |
 | --- | --- |
-| `targetId` (the marker id), the angle and the distance of an `Observation` | Show that a player or target is visible in the camera image |
-| Works without internet access (NFR-1) | The result form is to be defined: presence, class and a region in the frame, versus a stable player identity |
-| Calculation and confidence in this document | May later cross-check or adjust the local confidence through a separately reviewed contract |
+| `targetId` (the marker id), the angle and the distance of an `Observation` | `present`, `absent` or `uncertain`, with an optional image-region box |
+| Local processing without internet (NFR-1) | Cloud processing of a host-authorized still image for the demonstration |
 
 Rules:
 
@@ -182,15 +179,9 @@ Rules:
 4. Target Service keeps the aggregation and Map keeps the display; Analyzer remains the owner of
    world coordinates.
 
-Questions handed to #104, with the full list in `docs/ai-context/02-open-questions.md` →
-"AI target recognition":
-
-- what exactly the model must recognize, and the measurable criterion;
-- which process captures the image and calls the model, and the separate interface for it;
-- how the result relates to ArUco detections, `targetId` and `confidence`;
-- the decision about the offline requirement NFR-1 and constraint C-8, and the instructor's approval;
-- the limits: images and consent, the API key kept outside git, latency, cost, failures and the
-  offline fallback.
+The separate `vision.recognize()` operation is described in
+[`runtime-api.md`](runtime-api.md#still-image-vision-api-141-proposed-for-owner-review).
+Live camera frame ownership and alignment with ArUco remain open.
 
 ## Implementation status and remaining integration
 

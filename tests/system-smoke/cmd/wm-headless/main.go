@@ -20,6 +20,11 @@ type circle struct {
 	Color        backend.Color
 }
 
+type drawnImage struct {
+	Path                string
+	X, Y, Width, Height int
+}
+
 type observedBackend struct {
 	backend.Backend
 	closeRequests <-chan os.Signal
@@ -30,6 +35,7 @@ func (b observedBackend) Create(cfg backend.WindowConfig) (backend.Window, error
 	if err != nil {
 		return nil, err
 	}
+	fmt.Fprintln(os.Stdout, "window-created")
 	return &observedWindow{Window: w, DrawingWindow: w.(backend.DrawingWindow), closeRequests: b.closeRequests}, nil
 }
 
@@ -38,6 +44,7 @@ type observedWindow struct {
 	backend.DrawingWindow
 	closeRequests <-chan os.Signal
 	circles       []circle
+	images        []drawnImage
 }
 
 func (w *observedWindow) PollEvents() ([]string, error) {
@@ -51,7 +58,16 @@ func (w *observedWindow) PollEvents() ([]string, error) {
 
 func (w *observedWindow) BeginFrame(color backend.Color) error {
 	w.circles = w.circles[:0]
+	w.images = w.images[:0]
 	return w.DrawingWindow.BeginFrame(color)
+}
+
+func (w *observedWindow) DrawImage(path string, x, y, width, height int) error {
+	if err := w.DrawingWindow.DrawImage(path, x, y, width, height); err != nil {
+		return err
+	}
+	w.images = append(w.images, drawnImage{path, x, y, width, height})
+	return nil
 }
 
 func (w *observedWindow) DrawCircle(x, y, radius int, color backend.Color) error {
@@ -68,6 +84,13 @@ func (w *observedWindow) Present() error {
 	}
 	frame, err := json.Marshal(w.circles)
 	if err != nil {
+		return err
+	}
+	images, err := json.Marshal(w.images)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(os.Stdout, "images", string(images)); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintln(os.Stdout, "frame", string(frame))

@@ -120,6 +120,42 @@ Analyzer PID. No new `.tc` types, JSON parser or language support are added.
 Direct C++ contract tests and shared Go fixtures are documented in
 `docs/testing/camera-runtime.md`.
 
+## Still-image vision API (#141, proposed for owner review)
+
+```text
+vision.recognize() -> String
+vision.status(result: String) -> String
+```
+
+Each `vision.recognize()` call consumes the still image selected and authorized by the Linux host and
+waits for at most 16 seconds for the separate vision helper. The host sets
+`TACOS_VISION_IMAGE` to a JPEG, PNG or WebP of up to 2 MiB and sets
+`TACOS_VISION_ALLOW_UPLOAD=1` after confirming the image is permitted for use
+with the configured provider.
+The host can select a trusted `TACOS_VISION_HELPER` executable. The default is
+`openrouter-vision` on `PATH`. The helper gets `OPENROUTER_API_KEY` from its
+environment and makes one request with a 15-second deadline to the model
+`nvidia/nemotron-3.5-super-vl:free`.
+
+The result is the validated JSON from the #129 PoC, for example
+`{"status":"present","bbox":null}`. `status` is `present`, `absent` or
+`uncertain`. For `present`, `bbox` may specify `x`, `y`, `w`, `h` in normalized
+image coordinates with positive area and within the image bounds. The `bbox`
+field is required and is `null` for `absent` and `uncertain`.
+
+The empty String indicates unavailable vision. This covers missing opt-in,
+image, credentials or executable, provider and network errors, timeout,
+invalid output, and a missing completion. `vision.status(result)` extracts the
+status from the vision JSON and returns an empty String for empty or invalid input.
+It performs no I/O. Runtime discards helper diagnostics and exposes only
+validated result fields. Each recognition invocation may be
+retried explicitly by the caller, subject to the provider's cost and rate limits.
+
+The result describes image contents. Analyzer obtains marker IDs and geometry
+through `camera.detectMarkers()` and builds Observations via the existing IPC
+API. The still-image call provides no synchronization with the marker camera.
+See [the verification instructions](../docs/vision/openrouter-integration.md#runtime-verification-141).
+
 ## IPC API: Analyzer to Map
 
 The Runtime provides IPC between two independent VM

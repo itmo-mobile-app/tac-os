@@ -279,3 +279,19 @@ These cases should remain simple unless the final project scenario requires more
 - Broker communication is used for client-to-central-system messaging.
 - UI implementation should remain minimal.
 - Do not add complex map, navigation, background-service, or offline-sync behavior unless required by the project scenario.
+
+## Tactical Map client (#143)
+
+`app/map/tc/map.tc` now extends the #172 configured event loop with explicit
+`ownTeam` (0..5), green own/red opponent centers independent of message origin,
+blue pending-local rings, separate confidence/probability labels and per-target
+age refreshed while idle/offline. A visible stale banner retains accepted state
+on Broker failure. Invalid Target payloads are validated before getters; older
+records cannot roll newer state backwards. Bounded canonical per-marker state
+and the #139 unconfigured regression entry remain.
+
+This increment depends on PR #172 revision `a9888f26`, which supplies IPC polling,
+launch configuration and the initial two-client scenario; it does not duplicate
+those platform changes. `CLIENT.md` documents the app configuration, limits,
+required `map_tc_client_e2e` plus system E2E and real Linux SDL2/X11 evidence.
+The shared wire formats and Runtime/WM APIs are unchanged by #143.

@@ -60,7 +60,8 @@ each client. See the [Linux system test](../../../tests/system-smoke/README.md#t
 
 `analyzer_tc_live_e2e` runs the real `observation.tc` through `tacc` and
 `tacvm --config` against the fake detector helper and fixed device providers,
-with a separate `.tc` Map receiver. It checks the received Observations against
+with a separate minimal `.tc` IPC test receiver, not the graphical Map. It checks
+the received Observations against
 an independent implementation of `spec/analyzer-observation.md`: coordinates,
 confidence, exact field set, one shared timestamp per frame and socket cleanup.
 
@@ -84,8 +85,11 @@ ctest --test-dir build -R '^analyzer_tc_(observation|ipc|live)_e2e$' --output-on
 
 ## Not done: AI recognition in `.tc` (#142, #141)
 
-There is no Runtime call that returns an AI result to `.tc`; the interface is
-owned by #141 and is not approved or implemented. The OpenRouter PoC in
-`tools/openrouter-vision` is verified separately (`docs/vision/openrouter-integration.md`).
-Analyzer therefore creates Observations only from ArUco detections, as required
-by the vision document: an AI `present` result alone never creates an Observation.
+PR #174 (#141) is merged and implements `vision.recognize()` and
+`vision.status(result)` as documented in `spec/runtime-api.md`. The still-image
+interface remains marked as proposed for owner review in that specification.
+`vision_tc_e2e` verifies the Runtime interface with a deterministic helper.
+The Analyzer source does not call it yet, and a real provider request through
+Runtime remains to be verified separately (see `docs/vision/openrouter-integration.md`).
+This PR does not complete #142. The graphical Map integration is covered separately
+by `tactical_system_e2e` and `map_tc_client_e2e`.
