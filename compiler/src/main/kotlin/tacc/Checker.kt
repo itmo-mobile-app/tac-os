@@ -66,6 +66,8 @@ object RuntimeFunctions {
         "window.pollEvent" to Signature(listOf(Type.INT), Type.STRING),
         "window.close" to Signature(emptyList(), Type.INT),
         "camera.detectMarkers" to Signature(emptyList(), Type.STRING),
+        "vision.recognize" to Signature(emptyList(), Type.STRING),
+        "vision.status" to Signature(listOf(Type.STRING), Type.STRING),
         "json.arrayLength" to Signature(listOf(Type.STRING), Type.INT),
         "json.arrayObject" to Signature(listOf(Type.STRING, Type.INT), Type.STRING),
         "json.getInt" to Signature(listOf(Type.STRING, Type.STRING), Type.INT),

@@ -52,7 +52,7 @@ of where opponents and teammates were recently seen.
 | Central node | The Linux device on site that runs the Broker, the Target Service, and the DBMS |
 | Tactical App | The client app whose `.tc` logic runs in two separate VM processes, Analyzer and Map |
 | Marker Detector | Private auxiliary Go + OpenCV Linux process behind Runtime Camera API, not a third Tactical App process |
-| AI recognition | Vision-model analysis of camera imagery to recognize visible players/targets; output and interface are not yet approved |
+| AI recognition | Vision analysis of an authorized image for visible-person presence and an optional image-region box |
 
 ## Stakeholders
 
@@ -86,9 +86,8 @@ content to the requirements but cannot remove a required platform component.
   the target and decreases with the time since it was last seen.
 - C-13. Updated instructor requirement (October 2026): the demonstration must include AI-based visual
   recognition of players/targets, not just ArUco marker recognition. Marker identification and geometry
-  remain useful but alone no longer satisfy this requirement. OpenRouter was suggested as a possible
-  vision-model API, not approved as the final architecture or model. The relationship to C-8, offline
-  operation and the exact recognition output must be agreed before implementation.
+  remain useful but alone no longer satisfy this requirement. The coordinator recorded an OpenRouter
+  exception for demonstration vision inference under NFR-1/C-8.
 
 ### Players
 
@@ -172,11 +171,12 @@ Each requirement lists the components that implement it.
 | NFR-7 | Implementation languages follow C-11: the VM and the Runtime in C++17, the compiler in Kotlin, the Window Manager, Broker, Target Service, and DBMS in Go or Rust |
 | NFR-8 | Every pull request is checked by CI: build, integration tests, Markdown lint |
 
-**Open requirement conflict:** NFR-1 and the exclusion of internet services below describe the
-existing offline platform. An OpenRouter vision API would require an internet connection and an
-external model provider. It may be suitable for the mandatory AI demonstration, but it cannot be
-presented as part of the offline path until the instructor explicitly approves the exception or
-an offline AI alternative is chosen. The 1-second local feedback goal must not assume cloud-model latency.
+**Demonstration exception to NFR-1/C-8:** on 19 November 2026 the project coordinator recorded
+permission to use OpenRouter for the vision demonstration. This approval is documented through
+the coordinator's account. The cloud call requires internet access. NFR-1 and C-8 continue to
+apply to the rest of the platform, including the local ArUco path. The 1-second local feedback
+goal must not assume cloud-model latency.
+[Decision in #104](https://github.com/itmo-mobile-app/tac-os/issues/104#issuecomment-7008487952).
 
 ## Out of scope
 
@@ -185,8 +185,7 @@ an offline AI alternative is chosen. The 1-second local feedback goal must not a
 - Hit detection by the replica guns themselves; "tag" is a game rule on top of observations.
 - Accounts, authentication, and security of the local network.
 - Internet services, maps downloaded from the internet, and cloud storage remain outside the
-  offline platform. The instructor-proposed external AI recognition service is a candidate exception
-  requiring an explicit decision; it is not currently an approved dependency.
+  offline platform. The demonstration uses the limited vision inference exception above.
 
 ## Not decided yet
 
@@ -200,6 +199,5 @@ These questions affect the requirements above and are tracked in
 - whether the match history (who saw whom and when) must be kept after the match ("Application");
 - the number of teams in a match and whether every team runs its own central node ("Application");
 - the map coordinate system and the source of the map image ("Application");
-- whether OpenRouter or an offline vision model will satisfy C-13; what constitutes recognition,
-  who sends camera images, model/output contract, privacy, cost, response time and failure behavior,
-  and explicit instructor approval for the NFR-1/C-8 exception ("AI target recognition").
+- ownership and consent of live vision frames, their timing relative to ArUco, and the evaluation
+  of an offline vision model ("AI target recognition").

@@ -185,20 +185,18 @@ and manual Linux SDL2 steps. This increment does not implement #109 or any Runti
 
 An October 2026 instructor update requires a demonstration of AI-based visual
 recognition of players/targets from camera imagery. Existing ArUco recognition
-alone is insufficient for that demonstration. The instructor suggested
-OpenRouter for access to a vision-capable model. The use of a remote model and
-its placement in the process architecture are **proposals pending approval**:
-it would require internet access despite the current offline project goal.
+alone is insufficient for that demonstration. OpenRouter is the documented
+demonstration exception to NFR-1/C-8. Runtime invokes the standalone Go helper
+with an authorized still image, and `.tc` receives the validated result through
+the proposed [#141 interface](../../spec/runtime-api.md#still-image-vision-api-141-proposed-for-owner-review).
 
 This addition does not change the existing approved private detector protocol,
 `camera.detectMarkers()` ABI, `Observation` fields or the division of
 responsibility: the Go/OpenCV helper extracts marker IDs and geometry; Analyzer
 owns world-coordinate calculation; Map shows results; Target Service aggregates.
-An AI model should not be assumed to output a trustworthy marker ID, distance
-or global coordinate without specific tests. A separate contract and
-integration design must define what the vision model detects and which
-platform component owns its request/response flow. See the open questions
-document and `docs/requirements.md` (C-13, FR-2, NFR-1).
+The model provides presence and an optional image region. Live frame ownership
+and synchronization with ArUco remain open. See the open questions document
+and `docs/requirements.md` (C-13, FR-2, NFR-1).
 
 ## Marker recognition
 

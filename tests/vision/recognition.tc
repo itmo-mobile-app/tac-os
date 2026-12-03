@@ -1,0 +1,12 @@
+// Analyzer-side consumer of the separate vision result for #141.
+fun main() {
+    let recognition = vision.recognize();
+    let status = vision.status(recognition);
+    if (status == "") {
+        runtime.log("vision-unavailable");
+    } else {
+        runtime.log(status);
+        runtime.log(recognition);
+    }
+    runtime.log("analyzer-continues");
+}

@@ -5,6 +5,7 @@ add_library(tacos_runtime STATIC
     src/device_state.cpp
     src/data_helpers.cpp
     src/camera_detector_client.cpp
+    src/vision_client.cpp
     src/window_manager_client.cpp)
 
 
