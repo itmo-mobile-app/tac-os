@@ -518,6 +518,19 @@ fun observeOnce(observerId: String) {
                                          true, location.latitude(), location.longitude(),
                                          true, orientation.heading());
     runtime.log(text.concat("analyzer-sent ", text.fromInt(sent)));
+    // Keep the local ArUco/IPC path independent of the optional cloud request.
+    reportVision();
+}
+
+fun reportVision() {
+    const result: String = vision.recognize();
+    const status: String = vision.status(result);
+    if (status == "") {
+        runtime.log("analyzer-vision-unavailable");
+    } else {
+        runtime.log(text.concat("analyzer-vision ", status));
+        runtime.log(text.concat("analyzer-vision-result ", result));
+    }
 }
 
 

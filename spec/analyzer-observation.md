@@ -181,6 +181,9 @@ Rules:
 
 The separate `vision.recognize()` operation is described in
 [`runtime-api.md`](runtime-api.md#still-image-vision-api-141-proposed-for-owner-review).
+The configured Analyzer calls vision once after attempting local IPC delivery,
+then reports the independent status. This ordering avoids blocking local
+feedback on cloud latency. No vision status changes an Observation.
 Live camera frame ownership and alignment with ArUco remain open.
 
 ## Implementation status and remaining integration
