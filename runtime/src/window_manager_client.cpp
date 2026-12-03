@@ -1,8 +1,6 @@
 
 #include "window_manager_client.hpp"
 
-#include "tacos/runtime/runtime.hpp"
-
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -213,8 +211,12 @@ void send_request_with_deadline(const std::string &socket_path,
   }
 
   if (!parsed["ok"].get<bool>()) {
-    throw RuntimeError("WM rejected " + request["command"].get<std::string>() +
-                       ": " + response);
+    const auto diagnostic = "WM rejected " + request["command"].get<std::string>() +
+                            ": " + response;
+    if (parsed.contains("message") && parsed["message"] == "no window; send CREATE first") {
+      throw WmMissingWindow(diagnostic);
+    }
+    throw RuntimeError(diagnostic);
   }
 }
 

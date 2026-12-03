@@ -539,6 +539,9 @@ const Runtime::FunctionEntry* Runtime::find_function(const std::string& name) {
     using Kind = ValueKind;
     static const std::unordered_map<std::string, FunctionEntry> table = {
         {"runtime.log", {1, &runtime_log}},
+        {"runtime.launchConfig", {0, [](Runtime& runtime, std::ostream&, const std::vector<Value>&) {
+            return Value::string_value_of(runtime.launch_config_);
+        }}},
         {"camera.detectMarkers", {0, &camera_detect_markers_handler}},
         {"vision.recognize", {0, [](Runtime&, std::ostream&, const std::vector<Value>&) {
             return Value::string_value_of(detail::vision_recognize());
@@ -560,6 +563,12 @@ const Runtime::FunctionEntry* Runtime::find_function(const std::string& name) {
         {"window.quit", {0, &window_quit}},
         {"runtime.ipc_listen", {0, &ipc_listen_handler}},
         {"runtime.ipc_receive", {0, &ipc_receive_handler}},
+        {"runtime.ipc_poll", {1, [](Runtime& runtime, std::ostream&, const std::vector<Value>& args) {
+            return Value::int_value_of(runtime.ipc_poll(device_timeout("runtime.ipc_poll", args[0])));
+        }}},
+        {"runtime.ipc_message", {0, [](Runtime& runtime, std::ostream&, const std::vector<Value>&) {
+            return Value::string_value_of(runtime.ipc_message());
+        }}},
         {"runtime.ipc_send", {1, &ipc_send_handler}},
         {"broker.connect", {3, [](Runtime& runtime, std::ostream&, const std::vector<Value>& args) {
             check_broker_arguments("broker.connect", args, {Kind::String, Kind::Int, Kind::Int});
@@ -677,6 +686,10 @@ Runtime::~Runtime() {
   }
 }
 
+void Runtime::set_launch_config(std::string config) {
+    launch_config_ = std::move(config);
+}
+
 bool Runtime::has_function(
     const std::string& name,
     std::uint8_t arg_count
@@ -702,7 +715,25 @@ Value Runtime::call(
         );
     }
 
-    return entry->handler(*this, output_, args);
+    try {
+        return entry->handler(*this, output_, args);
+    } catch (const detail::WmMissingWindow&) {
+        const bool updating_window = name == "window.beginFrame" || name == "window.drawImage" ||
+                                     name == "window.drawCircle" || name == "window.present" ||
+                                     name == "window.show";
+        if (!updating_window) {
+            throw;
+        }
+        // WM sends the native-close event before rejecting the next draw.
+        // Preserve that event for the application's normal poll.
+        if (!wm_close_pending_) {
+            if (!wm_window_open_ || window_poll_event(0) != "window_close") {
+                throw;
+            }
+            wm_close_pending_ = true;
+        }
+        return Value::int_value_of(0);
+    }
 }
 
 const std::string &Runtime::wm_socket_path() const { return wm_socket_path_; }
@@ -772,6 +803,10 @@ std::string Runtime::window_poll_event(int timeout_ms) {
     throw RuntimeError("invalid WM event timeout");
   }
 
+  if (std::exchange(wm_close_pending_, false)) {
+    return "window_close";
+  }
+
   const auto event =
       read_wm_event_json(wm_event_fd_, wm_event_buffer_, timeout_ms);
 
@@ -807,6 +842,7 @@ void Runtime::disconnect_wm_events() {
 
   wm_event_buffer_.clear();
   wm_window_open_ = false;
+  wm_close_pending_ = false;
 }
 
 const std::string& Runtime::ipc_socket_path() const {
@@ -879,7 +915,7 @@ void Runtime::ipc_listen() {
 
     int fd = ::socket(
         AF_UNIX,
-        SOCK_STREAM | SOCK_CLOEXEC,
+        SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
         0
     );
 
@@ -1051,149 +1087,147 @@ void Runtime::ipc_send(const std::string& json) {
     }
 }
 
-std::string Runtime::ipc_receive() {
+void Runtime::set_ipc_receive_mode(IpcReceiveMode mode) {
     if (ipc_listen_fd_ == -1) {
         throw RuntimeError("IPC listener is not started");
     }
+    if (ipc_receive_mode_ != IpcReceiveMode::Unset && ipc_receive_mode_ != mode) {
+        throw RuntimeError("IPC blocking receive and polling cannot share a listener");
+    }
+    ipc_receive_mode_ = mode;
+}
 
+std::string Runtime::ipc_receive() {
+    set_ipc_receive_mode(IpcReceiveMode::Blocking);
+    try {
+        return read_ipc_frame(std::nullopt, false);
+    } catch (const RuntimeError&) {
+        disconnect_ipc_peer();
+        throw;
+    }
+}
+
+int Runtime::ipc_poll(std::int64_t timeout_ms) {
+    set_ipc_receive_mode(IpcReceiveMode::Polling);
+    if (timeout_ms < 0 || timeout_ms > 1000) {
+        throw RuntimeError("runtime.ipc_poll timeout must be in 0..1000 ms");
+    }
+    ipc_message_.clear();
+    try {
+        ipc_message_ = read_ipc_frame(IpcClock::now() + std::chrono::milliseconds(timeout_ms),
+                                      timeout_ms == 0);
+        return ipc_message_.empty() ? 0 : 1;
+    } catch (const RuntimeError& error) {
+        disconnect_ipc_peer();
+        std::cerr << "runtime.ipc_poll: " << error.what() << '\n';
+        return -3;
+    }
+}
+
+const std::string& Runtime::ipc_message() const {
+    if (ipc_message_.empty()) {
+        throw RuntimeError("runtime.ipc_message requires a successful poll");
+    }
+    return ipc_message_;
+}
+
+void Runtime::disconnect_ipc_peer() {
+    if (ipc_connection_fd_ != -1) {
+        ::close(ipc_connection_fd_);
+        ipc_connection_fd_ = -1;
+    }
+    ipc_buffer_.clear();
+}
+
+std::string Runtime::read_ipc_frame(std::optional<IpcClock::time_point> deadline,
+                                   bool nonblocking) {
     constexpr std::size_t max_message_size = 64 * 1024;
-
-    auto disconnect = [this]() {
-        if (ipc_connection_fd_ != -1) {
-            ::close(ipc_connection_fd_);
-            ipc_connection_fd_ = -1;
-        }
-        ipc_buffer_.clear();
-    };
-
+    // Bound a zero-timeout poll even if peers continuously connect and close.
+    int immediate_attempts = 20;
     while (true) {
-        // Проверяем, есть ли готовое сообщение в буфере.
-        auto pos = ipc_buffer_.find('\n');
-
-        if (pos != std::string::npos) {
-            if (pos > max_message_size) {
-                disconnect();
+        const auto newline = ipc_buffer_.find('\n');
+        if (newline != std::string::npos) {
+            if (newline > max_message_size) {
                 throw RuntimeError("IPC message too large");
             }
-
-            std::string message = ipc_buffer_.substr(0, pos);
-            ipc_buffer_.erase(0, pos + 1);
-
-
-if (message.empty() ||
-    message.find('\r') != std::string::npos ||
-    message.find('\0') != std::string::npos) {
-    disconnect();
-    throw RuntimeError("Invalid IPC message framing");
-}
-
-// Проверяем содержимое по spec/ipc.md.
-try {
-    validate_observation(message);
-} catch (const RuntimeError&) {
-    disconnect();
-    throw;
-}
-
-return message;
-
+            std::string message = ipc_buffer_.substr(0, newline);
+            ipc_buffer_.erase(0, newline + 1);
+            if (message.empty() || message.find('\r') != std::string::npos ||
+                message.find('\0') != std::string::npos) {
+                throw RuntimeError("Invalid IPC message framing");
+            }
+            validate_observation(message);
+            return message;
         }
-
         if (ipc_buffer_.size() > max_message_size) {
-            disconnect();
             throw RuntimeError("IPC message too large");
         }
 
-        // Если соединения нет, ждём Analyzer.
-        if (ipc_connection_fd_ == -1) {
-            int fd;
-
-            do {
-                fd = ::accept4(
-                    ipc_listen_fd_,
-                    nullptr,
-                    nullptr,
-                    SOCK_CLOEXEC
-                );
-            } while (fd == -1 && errno == EINTR);
-
-            if (fd == -1) {
-                throw RuntimeError(
-                    std::string("IPC accept failed: ") +
-                    std::strerror(errno)
-                );
-            }
-
-            ipc_connection_fd_ = fd;
-        }
-
-        // Ждём данные от подключённого Analyzer.
-        pollfd pfd{};
-        pfd.fd = ipc_connection_fd_;
-        pfd.events = POLLIN;
-
-        // Silence between observations is normal. Bound only a partial frame.
-        int ready = ::poll(&pfd, 1, ipc_buffer_.empty() ? -1 : 5000);
-
-        if (ready == 0) {
-            disconnect();
+        const auto now = IpcClock::now();
+        if (!ipc_buffer_.empty() && now >= ipc_partial_deadline_) {
             throw RuntimeError("IPC receive timeout");
         }
+        int timeout = -1;
+        if (nonblocking) {
+            if (immediate_attempts-- == 0) {
+                return {};
+            }
+            timeout = 0;
+        } else {
+            auto wait_until = deadline;
+            if (!ipc_buffer_.empty() && (!wait_until || ipc_partial_deadline_ < *wait_until)) {
+                wait_until = ipc_partial_deadline_;
+            }
+            if (deadline && now >= *deadline) {
+                return {};
+            }
+            if (wait_until) {
+                timeout = static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(
+                    *wait_until - now).count());
+            }
+        }
 
+        const bool accepting = ipc_connection_fd_ == -1;
+        pollfd pfd{accepting ? ipc_listen_fd_ : ipc_connection_fd_, POLLIN, 0};
+        const int ready = ::poll(&pfd, 1, timeout);
+        if (ready == 0) {
+            if (nonblocking) {
+                return {};
+            }
+            continue;
+        }
         if (ready == -1) {
             if (errno == EINTR) {
                 continue;
             }
+            throw RuntimeError(std::string("IPC poll failed: ") + std::strerror(errno));
+        }
 
-            int error = errno;
-            disconnect();
-
-            throw RuntimeError(
-                std::string("IPC poll failed: ") +
-                std::strerror(error)
-            );
+        if (accepting) {
+            const int fd = ::accept4(ipc_listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
+            if (fd >= 0) {
+                ipc_connection_fd_ = fd;
+                continue;
+            }
+            if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+                throw RuntimeError(std::string("IPC accept failed: ") + std::strerror(errno));
+            }
+            continue;
         }
 
         char buffer[4096];
-
-        ssize_t count = ::recv(
-            ipc_connection_fd_,
-            buffer,
-            sizeof(buffer),
-            MSG_DONTWAIT
-        );
-
+        const ssize_t count = ::recv(ipc_connection_fd_, buffer, sizeof(buffer), MSG_DONTWAIT);
         if (count > 0) {
-            ipc_buffer_.append(
-                buffer,
-                static_cast<std::size_t>(count)
-            );
-            continue;
-        }
-
-        if (count == 0) {
-            const bool partial_message = !ipc_buffer_.empty();
-            disconnect();
-            if (partial_message) {
+            ipc_buffer_.append(buffer, static_cast<std::size_t>(count));
+            ipc_partial_deadline_ = IpcClock::now() + std::chrono::seconds(5);
+        } else if (count == 0) {
+            if (!ipc_buffer_.empty()) {
                 throw RuntimeError("IPC Analyzer disconnected during a message");
             }
-            // Includes the empty connection used to probe an existing listener.
-            continue;
+            disconnect_ipc_peer();
+        } else if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+            throw RuntimeError(std::string("IPC recv failed: ") + std::strerror(errno));
         }
-
-        if (errno == EINTR ||
-            errno == EAGAIN ||
-            errno == EWOULDBLOCK) {
-            continue;
-        }
-
-        int error = errno;
-        disconnect();
-
-        throw RuntimeError(
-            std::string("IPC recv failed: ") +
-            std::strerror(error)
-        );
     }
 }
 

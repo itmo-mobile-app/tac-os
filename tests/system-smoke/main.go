@@ -27,7 +27,7 @@ func run(ctx context.Context, root string, output io.Writer) (result error) {
 		}
 	}()
 	buildCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	b, err := buildComponents(buildCtx, root, dir)
+	b, err := buildComponents(buildCtx, root, dir, true)
 	cancel()
 	if err != nil {
 		return err

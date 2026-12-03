@@ -1,5 +1,4 @@
-// #128 usage sketch: Broker and drawing APIs are implemented; IPC polling remains proposed.
-// This is a bounded API usage sketch with fixture pixels, not the finished Map.
+// #128 example for the Broker, drawing and bounded IPC APIs, using fixture pixels.
 fun main() {
     runtime.ipc_listen();
     window.create("Tactical Map", 960, 640);

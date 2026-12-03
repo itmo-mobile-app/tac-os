@@ -105,6 +105,7 @@ public:
     const std::string& ipc_socket_path() const;
 
     void set_wm_event_socket_path(std::string path);
+    void set_launch_config(std::string config);
     std::string window_poll_event(int timeout_ms);
     void connect_wm_events();
     std::string camera_detect_markers();
@@ -115,6 +116,8 @@ public:
     // IPC: Map
     void ipc_listen();
     std::string ipc_receive();
+    int ipc_poll(std::int64_t timeout_ms);
+    const std::string& ipc_message() const;
 
     // IPC: Analyzer
     void ipc_send(const std::string& json);
@@ -123,15 +126,22 @@ public:
 private:
     struct FunctionEntry;
     static const FunctionEntry* find_function(const std::string& name);
+    using IpcClock = std::chrono::steady_clock;
+    enum class IpcReceiveMode { Unset, Blocking, Polling };
+    void set_ipc_receive_mode(IpcReceiveMode mode);
+    std::string read_ipc_frame(std::optional<IpcClock::time_point> deadline, bool nonblocking);
+    void disconnect_ipc_peer();
 
     std::ostream& output_;
     std::string wm_socket_path_;
     std::string ipc_socket_path_;
+    std::string launch_config_;
 
     std::string wm_event_socket_path_;
     int wm_event_fd_ = -1;
     std::string wm_event_buffer_;
     bool wm_window_open_ = false;
+    bool wm_close_pending_ = false;
 
     // -1 означает, что сокет ещё не открыт.
     int ipc_listen_fd_ = -1;
@@ -139,6 +149,9 @@ private:
 
     // Данные, полученные после очередного '\n'.
     std::string ipc_buffer_;
+    std::string ipc_message_;
+    IpcReceiveMode ipc_receive_mode_ = IpcReceiveMode::Unset;
+    IpcClock::time_point ipc_partial_deadline_{};
     std::unique_ptr<detail::CameraDetectorClient> camera_;
     std::unique_ptr<detail::BrokerClient> broker_;
     std::unique_ptr<detail::DeviceState> device_;
