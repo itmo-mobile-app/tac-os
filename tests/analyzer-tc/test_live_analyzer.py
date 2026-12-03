@@ -12,6 +12,7 @@ it), which this test pins down so that the behavior cannot change silently.
 """
 import json
 import math
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -60,10 +61,15 @@ def write_config(directory, name, ipc, camera, mode, observer="phone-A", positio
     return path
 
 
-def run_analyzer(tacvm, bytecode, config):
+def run_analyzer(tacvm, bytecode, config, environment=None):
     started = time.monotonic()
+    env = os.environ.copy()
+    env.pop("TACOS_VISION_ALLOW_UPLOAD", None)
+    env.pop("OPENROUTER_API_KEY", None)
+    if environment is not None:
+        env.update(environment)
     done = subprocess.run([tacvm, str(bytecode), "--config", str(config)], text=True,
-                          capture_output=True, timeout=BOUND_S)
+                          env=env, capture_output=True, timeout=BOUND_S + 17)
     return done, time.monotonic() - started
 
 
@@ -116,16 +122,16 @@ def check_two_observations(lines, before_ms, after_ms):
     assert messages[0]["timestamp"] == messages[1]["timestamp"]
 
 
-def case_two_detections(tacvm, analyzer, receiver, camera, directory):
+def case_two_detections(tacvm, analyzer, receiver, camera, directory, environment=None):
     ipc = directory / "two.sock"
     config = write_config(directory, "two", ipc, camera, "two")
     map_process = start_map(tacvm, receiver, directory, ipc)
     try:
         before = int(time.time() * 1000)
-        done, _ = run_analyzer(tacvm, analyzer, config)
+        done, _ = run_analyzer(tacvm, analyzer, config, environment)
         after = int(time.time() * 1000)
         assert done.returncode == 0, done.stderr
-        assert done.stdout.splitlines() == ["analyzer-sent 2"], done.stdout
+        assert done.stdout.splitlines() == ["analyzer-sent 2", "analyzer-vision-unavailable"], done.stdout
         out, err = map_process.communicate(timeout=BOUND_S)
         assert map_process.returncode == 0, err
         check_two_observations(out.splitlines(), before, after)
@@ -140,14 +146,14 @@ def case_empty_frame(tacvm, analyzer, camera, directory):
     config = write_config(directory, "empty", directory / "empty.sock", camera, "empty")
     done, _ = run_analyzer(tacvm, analyzer, config)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines() == ["analyzer-sent 0"], done.stdout
+    assert done.stdout.splitlines() == ["analyzer-sent 0", "analyzer-vision-unavailable"], done.stdout
 
 
 def case_map_absent(tacvm, analyzer, camera, directory):
     config = write_config(directory, "absent", directory / "absent.sock", camera, "two")
     done, elapsed = run_analyzer(tacvm, analyzer, config)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines() == ["analyzer-sent -1"], done.stdout
+    assert done.stdout.splitlines() == ["analyzer-sent -1", "analyzer-vision-unavailable"], done.stdout
     assert "IPC Map unavailable" in done.stderr, done.stderr
     assert elapsed < BOUND_S
 
@@ -170,6 +176,36 @@ def case_missing_sensor(tacvm, analyzer, camera, directory, name, message, **mis
     assert done.stdout.splitlines() == [message], done.stdout
 
 
+def case_vision(tacvm, analyzer, receiver, camera, directory):
+    helper = directory / "vision-helper"
+    helper.write_text((HERE.parent / "vision" / "fake_helper.py").read_text(encoding="utf-8"),
+                      encoding="utf-8")
+    helper.chmod(0o700)
+    started = directory / "vision.pid"
+    env = {"TACOS_VISION_HELPER": str(helper),
+           "TACOS_VISION_IMAGE": str(directory / "consented-fixture.png"),
+           "TACOS_TEST_VISION_STARTED": str(started),
+           "TACOS_TEST_VISION_MODE": "present"}
+    config = write_config(directory, "vision", directory / "vision.sock", camera, "empty")
+    disabled, _ = run_analyzer(tacvm, analyzer, config, env)
+    assert disabled.returncode == 0, disabled.stderr
+    assert disabled.stdout.splitlines() == ["analyzer-sent 0", "analyzer-vision-unavailable"]
+    assert not started.exists(), "Helper started without consent"
+    env["TACOS_VISION_ALLOW_UPLOAD"] = "1"
+    for status in ("present", "absent", "uncertain"):
+        result, _ = run_analyzer(tacvm, analyzer, config, dict(env, TACOS_TEST_VISION_MODE=status))
+        assert result.returncode == 0, result.stderr
+        lines = result.stdout.splitlines()
+        assert lines[:2] == ["analyzer-sent 0", "analyzer-vision " + status], lines
+        assert len(lines) == 3 and lines[2].startswith("analyzer-vision-result "), lines
+        parsed = json.loads(lines[2].split(" ", 1)[1])
+        assert parsed["status"] == status, parsed
+    # Failed cloud request cannot suppress the independently calculated IPC observations.
+    case_two_detections(tacvm, analyzer, receiver, camera, directory,
+                        dict(env, TACOS_TEST_VISION_MODE="api-error"))
+    assert started.exists()
+
+
 def main():
     tacc, tacvm, source, camera = sys.argv[1:]
     with tempfile.TemporaryDirectory() as temp:
@@ -180,6 +216,7 @@ def main():
 
         case_two_detections(tacvm, analyzer, receiver, camera, directory)
         case_empty_frame(tacvm, analyzer, camera, directory)
+        case_vision(tacvm, analyzer, receiver, camera, directory)
         case_map_absent(tacvm, analyzer, camera, directory)
         case_camera_failure(tacvm, analyzer, camera, directory, "camera-unavailable",
                             "CAMERA_UNAVAILABLE")
@@ -192,7 +229,7 @@ def main():
         case_missing_sensor(tacvm, analyzer, camera, directory, "no-observer",
                             "analyzer-missing-observer", observer="")
     print("analyzer_tc_live_e2e passed: 0/2 detections, absent Map, camera, position, "
-          "heading and observer failures")
+          "heading and observer failures, separate vision statuses and fallback")
 
 
 if __name__ == "__main__":
