@@ -57,7 +57,7 @@ func TestServerE2E(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	b, err := buildComponents(ctx, root, t.TempDir())
+	b, err := buildComponents(ctx, root, t.TempDir(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,11 +200,16 @@ func TestServerE2E(t *testing.T) {
 
 func newAcceptanceFixture(t *testing.T) *acceptanceFixture {
 	t.Helper()
+	return newAcceptanceFixtureWithContext(t, context.Background())
+}
+
+func newAcceptanceFixtureWithContext(t *testing.T, parent context.Context) *acceptanceFixture {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "tac-e2e-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 	f := &acceptanceFixture{t: t, ctx: ctx, dir: dir}
 	t.Cleanup(func() {
 		cancel()

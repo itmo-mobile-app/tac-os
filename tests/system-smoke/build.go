@@ -36,7 +36,7 @@ func offlineEnv() []string {
 	return append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "CGO_ENABLED=0", "GOFLAGS=", "GOOS=", "GOARCH=")
 }
 
-func buildComponents(ctx context.Context, root, dir string) (binaries, error) {
+func buildComponents(ctx context.Context, root, dir string, includeGoMap bool) (binaries, error) {
 	var b binaries
 	components := []struct {
 		name, directory, pkg string
@@ -49,6 +49,9 @@ func buildComponents(ctx context.Context, root, dir string) (binaries, error) {
 		{"map-demo", "app/map", "./cmd/map-demo", &b.tacticalMap},
 	}
 	for _, component := range components {
+		if component.output == &b.tacticalMap && !includeGoMap {
+			continue
+		}
 		*component.output = filepath.Join(dir, component.name)
 		cmd := exec.CommandContext(ctx, "go", "build", "-mod=readonly", "-buildvcs=false", "-o", *component.output, component.pkg)
 		cmd.Dir = filepath.Join(root, component.directory)

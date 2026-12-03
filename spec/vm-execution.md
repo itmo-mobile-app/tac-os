@@ -43,6 +43,26 @@ before destroying their dependencies.
 These conservative limits still require review by the Runtime owner before
 merging #93. They do not assert that prior owner agreement occurred.
 
+## Configured CLI execution
+
+`tacvm <program.bc> [--config FILE]` accepts an optional JSON object of up to
+64 KiB. Each configured invocation sets up its own Runtime before loading
+bytecode. Omitted config fields use the Runtime defaults.
+
+| Field | Type and purpose |
+| --- | --- |
+| `ipcSocket` | String path shared by the Analyzer and Map of one client |
+| `wmSocket`, `wmEventSocket` | String paths to that client's Window Manager |
+| `cameraHelper`, `cameraFakeMode` | String settings for the Runtime camera helper |
+| `position` | Object with numeric `latitude` and `longitude` for the fixed device provider |
+| `heading` | Numeric azimuth in degrees for the fixed device provider |
+| `app` | JSON object accessible through `runtime.launchConfig()` |
+
+Analyzer reads `observerId` from `app`. Map reads `brokerHost` (numeric IP
+address), `brokerPort` and `image` (path accessible to its WM) from `app`.
+The configured two-client scenario uses separate IPC paths and separate WM
+instances. Each instance owns one `map` window.
+
 ## Verification
 
 `vm_contexts` compiles two actual `.tc` programs using `tacc`, then executes them

@@ -23,7 +23,7 @@ func TestDBMSRestartE2E(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	b, err := buildComponents(ctx, root, t.TempDir())
+	b, err := buildComponents(ctx, root, t.TempDir(), false)
 	if err != nil {
 		t.Fatal(err)
 	}

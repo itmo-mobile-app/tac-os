@@ -48,11 +48,11 @@ The original vector test compares stdout to
 `analyzer-ipc-unavailable` when Map is absent. The IPC test checks actual
 messages received over the Unix socket and `analyzer-ipc-sent` when Map exists.
 
-## Sprint 5 work outside #138
+## Configured Analyzer in the two-client system test (#149)
 
-The position, heading, time and detection arrays in this executable are
-**test fixtures**. Real `camera.detectMarkers()` calls, device sensor
-sampling and the AI vision integration belong to #142/#141. This increment
-does not implement `runtime.ipc_poll`, a long-running Map event loop,
-Broker forwarding or a native WM window (#143/#145). It does not change
-the ArUco detector, Camera API, `DETECT` protocol or Target aggregation.
+With `tacvm --config` set for the app, Analyzer reads its `observerId`, samples
+position, heading, camera detections and time through Runtime, and sends one
+batch of calculated observations. The two-client test selects the existing
+synthetic detector and device providers and uses a separate IPC path for
+each client. See the [Linux system test](../../../tests/system-smoke/README.md#tactical-app-system-acceptance-149).
+Camera-to-model integration is tracked in #141/#142.

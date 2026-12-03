@@ -1,11 +1,18 @@
 
 #pragma once
 
+#include "tacos/runtime/runtime.hpp"
+
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <string>
 
 namespace tacos::runtime::detail {
+
+class WmMissingWindow : public RuntimeError {
+public:
+  using RuntimeError::RuntimeError;
+};
 
 // Existing commands: CREATE, SHOW, CLOSE, QUIT.
 void send_window_manager_command(const std::string &socket_path,
