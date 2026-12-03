@@ -1,4 +1,9 @@
-# Map coordinate calculation on .tc (#109)
+# Tactical Map on .tc
+
+For the IPC/Broker client with local/server targets (#143), start with [CLIENT.md](CLIENT.md).
+The fixed-screen and projection scenarios below are retained for regression checks.
+
+## Map coordinate calculation (#109)
 
 For the first windowed Map on `.tc` (#139), see [WINDOW.md](WINDOW.md) and `map.tc`.
 The projection-only scenario below remains unchanged and independently tested.
