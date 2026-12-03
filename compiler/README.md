@@ -120,10 +120,12 @@ language and its Runtime, not of the Go reference implementation in `app/map/*.g
   most 65,536 bytes.
 - **Flat JSON only.** The helpers accept objects of String and number fields, and arrays of
   such objects. Nested values, `true`/`false` and `null` are errors.
-- **No recoverable errors.** Malformed JSON, a missing key or a wrong field type raises a
-  RuntimeError and `tacvm` exits with status 1. Map cannot yet skip one bad update and keep its
-  window; this is an open question in `spec/runtime-api.md`. `runtime.ipc_send` still reports
-  delivery failure as `-1` instead.
+- **No general exception handling.** Unguarded JSON getters can raise RuntimeError, ending
+  `tacvm` with status 1. The narrow `json.validateObservation` and `json.validateTarget` calls
+  return 0 for invalid domain messages, and bounded `runtime.ipc_poll` reports malformed
+  external frames as a negative status. Map uses these checks to discard invalid updates
+  without closing its window. `runtime.ipc_send` reports delivery failure as `-1`.
+  See `spec/runtime-api.md` for the status and programming-error boundaries.
 - **No string operations besides the helpers:** no length, indexing, substring, search or
   ordering; only `==` and `!=`. `String + String` is an error; use `text.concat`.
 - **No numeric conversions.** There is no `Int` ↔ `Float` conversion, implicit or explicit,
@@ -137,3 +139,23 @@ language and its Runtime, not of the Go reference implementation in `app/map/*.g
   functions per module.
 - **Device sources:** location, orientation and time APIs exist (#134), but a Linux
   host must explicitly supply GPS/heading data; default sensor sources are unavailable.
+
+## Sprint 5 compiler acceptance (#144)
+
+`repositoryTcSourcesCompile` compiles the checked-in application and test sources.
+`configuredRuntimeCallsCompileWithExistingAbi` checks the additive launch and IPC
+signatures and rejects invalid argument types or counts. The existing
+`vm_data_e2e`, `tactical_system_e2e`, `map_tc_client_e2e` and
+`analyzer_tc_live_e2e` exercise the Compiler, VM and Runtime together.
+
+From the repository root:
+
+```sh
+(cd compiler && bash ./gradlew --no-daemon test installDist)
+cmake -S . -B build -DTACOS_SANITIZE=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+This acceptance covers the current checked-in `.tc` sources and supported ABI;
+future application changes require rerunning the same suite.
