@@ -83,13 +83,26 @@ Surviving a camera failure inside one process needs a language/VM decision.
 ctest --test-dir build -R '^analyzer_tc_(observation|ipc|live)_e2e$' --output-on-failure
 ```
 
-## Not done: AI recognition in `.tc` (#142, #141)
+## Still-image AI recognition in Analyzer (#142, #141)
 
-PR #174 (#141) is merged and implements `vision.recognize()` and
-`vision.status(result)` as documented in `spec/runtime-api.md`. The still-image
-interface remains marked as proposed for owner review in that specification.
-`vision_tc_e2e` verifies the Runtime interface with a deterministic helper.
-The Analyzer source does not call it yet, and a real provider request through
-Runtime remains to be verified separately (see `docs/vision/openrouter-integration.md`).
-This PR does not complete #142. The graphical Map integration is covered separately
-by `tactical_system_e2e` and `map_tc_client_e2e`.
+After sending the calculated ArUco observations, configured Analyzer calls
+`vision.recognize()` and `vision.status(result)` once. The existing Runtime
+consent and timeout rules apply. Valid status and normalized JSON are reported
+as `analyzer-vision` and `analyzer-vision-result`; unavailable vision is
+reported as `analyzer-vision-unavailable`. This does not change Observation
+fields, IDs, geometry or confidence. An empty marker frame still creates no
+Observation even if the image contains a person. Local IPC delivery does not
+wait for the cloud call. An earlier fatal camera error still ends the process.
+
+The extended `analyzer_tc_live_e2e` exercises the real Analyzer with the
+existing deterministic vision helper: opt-in disabled, present/absent/uncertain
+and provider failure alongside valid ArUco observations. It uses no credentials
+or network. The graphical Map integration remains covered separately by
+`tactical_system_e2e` and `map_tc_client_e2e`.
+
+Real provider acceptance requires the operator's approved image and local
+`OPENROUTER_API_KEY`; follow
+[Runtime verification](../../../docs/vision/openrouter-integration.md#runtime-verification-141)
+and run the actual Analyzer with a valid host configuration. The still-image
+handoff does not establish synchronization with live ArUco frames. Do not
+claim a real model run from deterministic tests.

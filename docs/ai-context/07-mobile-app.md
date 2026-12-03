@@ -42,7 +42,7 @@ Its responsibilities include:
 
 - calling `camera.detectMarkers()` through Runtime for ArUco marker ids, angles, and distances;
 - consuming a separate, host-authorized still-image vision result for the required demonstration
-  (#141 provides the Runtime interface; final Analyzer acceptance is #142);
+  (#141 provides the Runtime interface; #179 integrates it; real-provider acceptance is #142);
 - reading device position and orientation through Runtime;
 - deriving observation confidence; the policy is proposed in `spec/analyzer-observation.md` and not yet agreed;
 - calculating global coordinates from device position, heading, detection angle, and distance;
@@ -63,8 +63,10 @@ specified in `spec/camera-detector-protocol.md` and is not accessible from
 The October 2026 instructor update requires actual AI-based recognition of visible people.
 OpenRouter is the recorded NFR-1/C-8 demonstration exception. PR #174 implements
 `vision.recognize()` and `vision.status(result)` for owner review; the standalone
-`vision_tc_e2e` exercises the deterministic helper. Real-provider acceptance
-and its use by the actual Analyzer are tracked in #142.
+`vision_tc_e2e` exercises the deterministic helper. PR #179 calls the same API
+from the actual Analyzer after attempting local IPC delivery, and extends
+`analyzer_tc_live_e2e` with deterministic vision statuses and fallback.
+Real-provider acceptance remains tracked in #142.
 
 The Go/OpenCV detector continues to supply marker identity and geometry through
 the unchanged `DETECT` contract. The AI result supplies a separate presence status

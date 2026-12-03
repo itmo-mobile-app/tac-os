@@ -33,6 +33,10 @@ func (m *mockDB) Exec(_ context.Context, sql string) (dbclient.Result, error) {
 	if m.fail != "" && strings.Contains(sql, m.fail) {
 		return dbclient.Result{}, errors.New("disconnected mid-response")
 	}
+	if strings.HasPrefix(sql, "SELECT * FROM ") {
+		name := strings.TrimSuffix(strings.TrimPrefix(sql, "SELECT * FROM "), ";")
+		return dbclient.Result{}, &dbclient.QueryError{Code: "SQL_ERROR", Message: "Unknown table: " + name}
+	}
 	if strings.HasPrefix(sql, "SELECT target_id") {
 		if m.malformed {
 			return dbclient.Result{OK: true, Columns: []dbclient.Column{{Name: "bad", Type: "TEXT"}}}, nil

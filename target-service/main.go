@@ -33,14 +33,14 @@ type sqlExecutor interface {
 type service struct {
 	db  sqlExecutor
 	agg *aggregation.Aggregator
-	// Duplicate suppression is kept in memory like the aggregation state.
-	seen    map[string]map[string]int64
+	// The latest accepted raw and normalized timestamps are restored on startup.
+	seen    map[string]map[string]acceptedStamp
 	publish func(aggregation.Target) error
 	now     func() time.Time
 }
 
 func newService(db sqlExecutor, publish func(aggregation.Target) error, now func() time.Time) *service {
-	return &service{db: db, agg: aggregation.NewAggregator(), seen: make(map[string]map[string]int64), publish: publish, now: now}
+	return &service{db: db, agg: aggregation.NewAggregator(), seen: make(map[string]map[string]acceptedStamp), publish: publish, now: now}
 }
 
 func (s *service) exec(ctx context.Context, sql string) (dbclient.Result, error) {
@@ -52,20 +52,6 @@ func (s *service) exec(ctx context.Context, sql string) (dbclient.Result, error)
 		return r, fmt.Errorf("DBMS rejected SQL %q", sql)
 	}
 	return r, nil
-}
-
-// initSchema must succeed before subscribing or emitting any updates. DBMS v1
-// is process-local and in-memory: these tables intentionally are not durable.
-func (s *service) initSchema(ctx context.Context) error {
-	for _, stmt := range []string{
-		"CREATE TABLE observations (target_id TEXT, observer_id TEXT, latitude REAL, longitude REAL, confidence REAL, timestamp INTEGER);",
-		"CREATE TABLE targets (target_id TEXT, latitude REAL, longitude REAL, probability REAL, last_seen_at INTEGER);",
-	} {
-		if _, err := s.exec(ctx, stmt); err != nil {
-			return fmt.Errorf("initialize schema: %w", err)
-		}
-	}
-	return nil
 }
 
 func sqlReal(x float64) string {
@@ -82,8 +68,8 @@ func sqlReal(x float64) string {
 	}
 	return v
 }
-func (s *service) saveObservation(ctx context.Context, o aggregation.Observation) error {
-	stmt := fmt.Sprintf("INSERT INTO observations (target_id, observer_id, latitude, longitude, confidence, timestamp) VALUES (%s, %s, %s, %s, %s, %d);", dbclient.SQLString(o.TargetID), dbclient.SQLString(o.ObserverID), sqlReal(o.Latitude), sqlReal(o.Longitude), sqlReal(o.Confidence), o.Timestamp)
+func (s *service) saveObservation(ctx context.Context, o aggregation.Observation, normalized int64) error {
+	stmt := fmt.Sprintf("INSERT INTO observations (target_id, observer_id, latitude, longitude, confidence, timestamp, normalized_timestamp) VALUES (%s, %s, %s, %s, %s, %d, %d);", dbclient.SQLString(o.TargetID), dbclient.SQLString(o.ObserverID), sqlReal(o.Latitude), sqlReal(o.Longitude), sqlReal(o.Confidence), o.Timestamp, normalized)
 	_, err := s.exec(ctx, stmt)
 	return err
 }
@@ -131,7 +117,7 @@ func (s *service) observation(ctx context.Context, payload string) (bool, error)
 	if norm > now {
 		norm = now
 	}
-	if m := s.seen[o.TargetID]; m != nil && norm <= m[o.ObserverID] {
+	if previous, exists := s.seen[o.TargetID][o.ObserverID]; exists && (o.Timestamp <= previous.raw || norm <= previous.normalized) {
 		return false, nil
 	}
 	t, err := s.agg.ProcessObservation(o, now)
@@ -139,13 +125,13 @@ func (s *service) observation(ctx context.Context, payload string) (bool, error)
 		return false, fmt.Errorf("%w: %v", errBadObservation, err)
 	}
 	// A failed statement is fatal: no publish or automatic retries after unknown outcome.
-	if err := s.saveObservation(ctx, o); err != nil {
+	if err := s.saveObservation(ctx, o, norm); err != nil {
 		return false, err
 	}
 	if s.seen[o.TargetID] == nil {
-		s.seen[o.TargetID] = make(map[string]int64)
+		s.seen[o.TargetID] = make(map[string]acceptedStamp)
 	}
-	s.seen[o.TargetID][o.ObserverID] = norm
+	s.seen[o.TargetID][o.ObserverID] = acceptedStamp{raw: o.Timestamp, normalized: norm}
 	if t != nil {
 		if err := s.persistTarget(ctx, *t); err != nil {
 			return false, err
@@ -175,6 +161,8 @@ type config struct {
 }
 
 func run(ctx context.Context, c config, logger *log.Logger, ready chan<- struct{}) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	db := dbclient.New(c.socket, dbclient.DefaultTimeout)
 	defer db.Close()
 	dialer := net.Dialer{Timeout: 3 * time.Second}

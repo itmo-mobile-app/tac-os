@@ -3,7 +3,9 @@
 Status: #104/#129 PoC accepted for the demonstration. The #141 still-image
 Runtime interface is implemented for owner review in
 [Runtime API](../../spec/runtime-api.md#still-image-vision-api-141-proposed-for-owner-review).
-The final `.tc` Analyzer is tracked by #142.
+The configured `.tc` Analyzer consumes the separate still-image result after
+local IPC delivery (#142). Real-provider acceptance through the actual Analyzer
+remains a manual verification.
 
 ## Goal and evaluation boundary
 
@@ -204,3 +206,15 @@ OpenRouter for demonstration vision inference under NFR-1/C-8. The record
 relays the coordinator's account of the approval. Internet access is required
 for this call. The platform and the ArUco path continue to work in the local
 network. [Coordinator decision in #104](https://github.com/itmo-mobile-app/tac-os/issues/104#issuecomment-7008487952).
+
+## Analyzer acceptance (#142)
+
+Compile `app/analyzer/tc/observation.tc` and use the configured Linux Analyzer
+launch from its [README](../../app/analyzer/tc/README.md). The host must supply a
+valid observer ID, device pose and camera helper. Set the same permitted image,
+helper and consent environment variables used above. Check the separate
+`analyzer-vision` status and normalized result after the local send status.
+Use an approved positive and negative image; record fixture ID and status.
+Without consent or on provider failure the result is
+`analyzer-vision-unavailable`; the ArUco path is independent. No live frame
+alignment or model accuracy is established by `analyzer_tc_live_e2e`.

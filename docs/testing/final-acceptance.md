@@ -19,13 +19,28 @@ Key merged increments: [#171 DBMS](https://github.com/itmo-mobile-app/tac-os/pul
 [#174 vision Runtime](https://github.com/itmo-mobile-app/tac-os/pull/174),
 [#175 Map](https://github.com/itmo-mobile-app/tac-os/pull/175),
 [#176 Analyzer regressions](https://github.com/itmo-mobile-app/tac-os/pull/176),
-[#177 Compiler](https://github.com/itmo-mobile-app/tac-os/pull/177) and
-[#178 VM](https://github.com/itmo-mobile-app/tac-os/pull/178).
+[#177 Compiler](https://github.com/itmo-mobile-app/tac-os/pull/177),
+[#178 VM](https://github.com/itmo-mobile-app/tac-os/pull/178),
+[#179 Analyzer vision](https://github.com/itmo-mobile-app/tac-os/pull/179) and
+[#180 Target Service recovery](https://github.com/itmo-mobile-app/tac-os/pull/180).
 
-The remaining Analyzer integration (#142) and bounded Target Service restart
-policy (#148) are being prepared in separate branches. Their new commits are
-not part of this verified baseline. Re-run checks on the final integrated
-revision and add the real-provider result before claiming final acceptance.
+The latest integrated code revision is
+[a57cc97](https://github.com/itmo-mobile-app/tac-os/commit/a57cc9792fc73159ff6b869afada6ccd26f3c2c9).
+Both implementation PRs passed all four workflows before merge. The Analyzer
+[Build](https://github.com/itmo-mobile-app/tac-os/actions/runs/47111807627)
+includes the extended deterministic vision test; the Target Service
+[Server acceptance E2E](https://github.com/itmo-mobile-app/tac-os/actions/runs/47114755048)
+includes the new restart test.
+On the combined revision, at the time of this update,
+[Lint](https://github.com/itmo-mobile-app/tac-os/actions/runs/47117412245) and
+[Server acceptance E2E](https://github.com/itmo-mobile-app/tac-os/actions/runs/47117412029)
+have passed;
+[Build](https://github.com/itmo-mobile-app/tac-os/actions/runs/47117412374) and
+[Go](https://github.com/itmo-mobile-app/tac-os/actions/runs/47117412167)
+were still running. These links provide the status of the combined run.
+No new physical-device or real-provider execution is claimed by this report.
+The bounded restart implementation is merged; the provider check remains open
+in #142 and the general architecture limitations remain documented.
 
 ## Reproducible Linux runbook
 
@@ -71,8 +86,16 @@ For explicit storage regression:
 
 ```sh
 (cd tests/system-smoke && go test -mod=readonly -tags server_e2e -race \
-  -count=1 -timeout 5m -v -run '^Test(ServerE2E|DBMSRestartE2E)$' .)
+  -count=1 -timeout 5m -v -run '^Test(ServerE2E|DBMSRestartE2E|TargetServiceRestartE2E)$' .)
 ```
+
+The new restart test restores evidence from a compatible DBMS snapshot,
+checks original normalized timestamps and rejects replayed observations.
+For an old six-column observations table, keep the old snapshot intact and
+use a separate new file or an explicitly designed migration. Startup rejects
+incompatible schemas; no silent reset is provided. Recovery is bounded by the
+DBMS response limit and is not an exactly-once or automatic reconnect guarantee.
+See [the restart policy](../../target-service/README.md).
 
 ### 3. Native display
 
@@ -101,21 +124,48 @@ non-confidential positive image and a negative fixture. Do not commit the key,
 private images or raw provider output. Supply `OPENROUTER_API_KEY` in the
 operator's local environment; upload requires explicit consent.
 
+The following isolated manual check invokes the actual configured Analyzer,
+not the standalone vision fixture. It deliberately uses an empty synthetic
+marker frame and fixed device inputs, so it checks the real provider call
+without generating artificial Observation records or requiring a Map process.
+The full offline app and native display remain separate demonstrations above.
+Run from the repository root in a shell with the local key already set.
+
 ```sh
 (cd tools/openrouter-vision && go build -o ../../build/openrouter-vision .)
-compiler/build/install/tacc/bin/tacc tests/vision/recognition.tc build/vision.bc
+compiler/build/install/tacc/bin/tacc app/analyzer/tc/observation.tc build/analyzer.bc
+work=$(mktemp -d /tmp/tac-vision-XXXXXX)
+trap 'rm -rf "$work"' EXIT
+python3 - "$work" "$PWD" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+work, root = map(Path, sys.argv[1:])
+config = {
+    "ipcSocket": str(work / "unused.sock"),
+    "cameraHelper": str(root / "build/runtime/tests/camera/marker-detect"),
+    "cameraFakeMode": "empty",
+    "position": {"latitude": 59.95, "longitude": 30.311},
+    "heading": 0.0,
+    "app": {"observerId": "vision-check"},
+}
+(work / "analyzer.json").write_text(json.dumps(config), encoding="utf-8")
+PY
 export TACOS_VISION_HELPER="$PWD/build/openrouter-vision"
-TACOS_VISION_ALLOW_UPLOAD=1 TACOS_VISION_IMAGE="$APPROVED_POSITIVE_IMAGE" \
-  build/vm/tacvm build/vision.bc
+TACOS_VISION_ALLOW_UPLOAD=1 TACOS_VISION_IMAGE="${APPROVED_POSITIVE_IMAGE:?set permitted image}" \
+  build/vm/tacvm build/analyzer.bc --config "$work/analyzer.json"
 TACOS_VISION_ALLOW_UPLOAD=1 \
   TACOS_VISION_IMAGE="$PWD/tools/openrouter-vision/testdata/photos/N1.webp" \
-  build/vm/tacvm build/vision.bc
+  build/vm/tacvm build/analyzer.bc --config "$work/analyzer.json"
 ```
 
-At the baseline this verifies the still-image Runtime consumer, not the
-actual Analyzer. After #142, repeat with the configured Analyzer executable
-and record its separate vision status. Expect `present` for a verified positive,
-`absent` for the negative, and an unavailable result on provider failure.
+Record the date, model and approved fixture IDs with the normalized results.
+Expected: `analyzer-sent 0` followed by `analyzer-vision present` for the
+positive and `analyzer-vision absent` for the negative. A provider failure
+reports `analyzer-vision-unavailable`, not absence of a person.
+The deterministic `analyzer_tc_live_e2e` verifies this status path, consent
+and independence from ArUco IPC, but not actual recognition accuracy.
 No measured real-provider result for this revision is claimed. See
 [the vision procedure](../vision/openrouter-integration.md).
 
@@ -129,7 +179,7 @@ evidence for the requirement. Synthetic inputs do not prove field accuracy.
 | ID | Status | Evidence and limitations |
 | --- | --- | --- |
 | FR-1 | Partial | `camera_helper_contract`, `camera_runtime_contract`; physical camera/OpenCV acceptance separate. |
-| FR-2 | Partial | #174, `vision_tc_e2e`; real-model Analyzer result and frame alignment not verified. |
+| FR-2 | Partial | #174/#179, `vision_tc_e2e`, `analyzer_tc_live_e2e`; real-model result and frame alignment not verified. |
 | FR-3 | Partial | Detector geometry and contract tests; field calibration remains open. |
 | FR-4 | Partial | `device_vm_e2e`, #176; fixed device sources, not verified live GPS/heading. |
 | FR-5 | Verified | `analyzer_tc_observation_e2e`, `analyzer_tc_live_e2e`; geometric confidence is heuristic. |
@@ -145,7 +195,7 @@ evidence for the requirement. Synthetic inputs do not prove field accuracy.
 | FR-15 | Verified | Aggregation tests, `TestServerE2E`, `tactical_system_e2e`. |
 | FR-16 | Verified | Independent-observer, duplicate, decay and expiry tests; calibration not measured. |
 | FR-17 | Verified | Real DBMS client and E2E; fail-stop on write error, no atomic multi-statement update. |
-| FR-18 | Verified | `TestDBMSRestartE2E`; persisted SQL rows survive DBMS restart. Service restart state is separate #148. |
+| FR-18 | Verified | `TestDBMSRestartE2E`, `TestTargetServiceRestartE2E`; rows survive restart and bounded service recovery is checked; no migration guarantee. |
 | FR-19 | Verified | Compiler test suite, `vm_instructions`, `vm_data_e2e`, both application E2Es. |
 | FR-20 | Verified | IPC, device, Broker, camera, window and vision Runtime contract tests. |
 | FR-21 | Partial | #173/#175 native CREATE/SHOW/close; general input and multiple windows not established. |
@@ -167,7 +217,7 @@ evidence for the requirement. Synthetic inputs do not prove field accuracy.
 | C-10 | Verified | Linux CI and recorded native Linux verification. |
 | C-11 | Verified within scope | Kotlin/ANTLR4 compiler, C++17 VM/Runtime, Go other production components; Python is test/asset tooling. OpenCV approval remains open. |
 | C-12 | Verified | #175 team colors and real aggregation/decay in #172. |
-| C-13 | Partial | #174 still-image Runtime API and mocked CI; actual approved image/provider acceptance required. |
+| C-13 | Partial | #174/#179 still-image API and actual Analyzer with deterministic helper; approved real-provider result required. |
 
 ## Non-functional requirements and remaining risks
 
@@ -182,8 +232,8 @@ are green.
 
 Other open boundaries: live frame consent/alignment, physical sensor calibration,
 general thread/exception and WebView APIs, long-running memory/load budgets,
-reconnection and offline replay, recovery of Target Service state on the
-verified baseline, and game rules. Do not imply that closing an implementation
+reconnection and offline replay, legacy-schema migration and general history
+cleanup beyond the bounded #180 recovery, and game rules. Do not imply that closing an implementation
 issue resolves those broader requirements.
 
 ## Architecture and final sign-off
@@ -196,12 +246,15 @@ the offline Linux topology; the authorized still-image cloud helper is
 documented as a separate optional path. The code view illustrates synchronous
 call/return inside one VM, not network message delivery.
 
-Before closing #150 and #126, record:
+For final system sign-off (#126), record:
 
 - final integrated commit and successful CI links;
 - operator-run Linux scenario and native evidence (or stated limitations);
 - authorized real vision positive/negative result with date and model;
-- #142/#148 acceptance status, unfulfilled criteria and coordinator decisions.
+- #142 real-provider acceptance, unfulfilled criteria and coordinator decisions.
+
+The documentation task #150 records the implementation evidence and explicit
+limitations; it does not certify unresolved functional requirements.
 
 A green baseline CI and these documents are not substitutes for those final
 acceptance results.

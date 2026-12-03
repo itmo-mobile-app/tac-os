@@ -66,10 +66,9 @@ once and no Target is published after the failure. No retry policy is changed.
 ## Boundaries and verification status
 
 This task does not restart or reconstruct Target Service aggregation state (#148).
-The current service unconditionally creates its schema on startup, so relaunching
-it against populated tables is a known separate limitation. DBMS restart tests
-stop the service before restart and read saved rows without silently resetting
-that schema. No production SQL, storage format, wire contract or aggregation
+The original #147 scope stopped Target Service before restarting DBMS and
+read saved rows without silently resetting that schema. The separate #148
+restart policy is documented in `spec/target-aggregation.md`. No production SQL, storage format, wire contract or aggregation
 formula is changed by #147.
 
 Verification on Ubuntu under WSL passed: TestDBMSRestartE2E completed both

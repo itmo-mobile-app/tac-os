@@ -188,6 +188,10 @@ The previous prototype sections are historical. The configured
 VM processes. PRs #172 and #175 exercise local IPC, TCP Broker, the real
 Target Service, file-backed DBMS and WM, including offline display and window
 closure. #176 adds camera/device failure regressions with synthetic input.
+PR #179 integrates the still-image vision API after local observation delivery;
+real provider acceptance remains manual. PR #180 implements bounded restoration
+from persisted normalized observer timestamps, with a legacy-schema rejection
+policy rather than an implicit migration. See `spec/target-aggregation.md`.
 The Go Map is a regression prototype; it is not the final client.
 See [acceptance evidence](../testing/final-acceptance.md) for verified scope
 and remaining limitations. The six architectural views retain their distinct
