@@ -73,7 +73,7 @@
   <rect class="proc" x="680" y="260" width="280" height="100" rx="6"/>
   <path class="proc-head" d="M680 266 a6 6 0 0 1 6 -6 h268 a6 6 0 0 1 6 6 v26 h-280 z"/>
   <text class="t-head" x="696" y="281">процесс: Target Service</text>
-  <text class="t-sub" x="698" y="326">Go (план)</text>
+  <text class="t-sub" x="698" y="326">Go</text>
   <line class="edge" x1="820" y1="180" x2="820" y2="256" marker-start="url(#a1)" marker-end="url(#a1)"/>
   <text class="t-arrow" x="828" y="222">TCP</text>
 

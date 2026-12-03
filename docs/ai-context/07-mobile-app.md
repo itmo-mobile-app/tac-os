@@ -41,10 +41,9 @@ The Analyzer is responsible for producing local target observations.
 Its responsibilities include:
 
 - calling `camera.detectMarkers()` through Runtime for ArUco marker ids, angles, and distances;
-- supporting the required AI-based visual recognition demonstration through a reviewed vision API
-  (OpenRouter was suggested, but no integration contract is approved yet);
+- consuming a separate, host-authorized still-image vision result for the required demonstration
+  (#141 provides the Runtime interface; final Analyzer acceptance is #142);
 - reading device position and orientation through Runtime;
-- determining team affiliation from marker ids;
 - deriving observation confidence; the policy is proposed in `spec/analyzer-observation.md` and not yet agreed;
 - calculating global coordinates from device position, heading, detection angle, and distance;
 - creating an `Observation`;
@@ -55,30 +54,25 @@ C++ Runtime Camera API. It is not a third application process and does not repla
 Its outputs are camera-relative; Analyzer calculates global coordinates and builds observations.
 The initial VM call is `camera.detectMarkers() -> String`, returning a JSON
 array of detections; a full typed `Detection[]` interface is deferred until
-the VM supports Float and collections. The private helper wire protocol is
+native collections are available. The private helper wire protocol is
 specified in `spec/camera-detector-protocol.md` and is not accessible from
-`.tc` code. The Camera API implementation is still pending.
+`.tc` code. The Camera API and deterministic helper contract are implemented.
 
 ### AI recognition requirement and existing marker detector
 
-As of the October 2026 instructor update, the final demonstration must include real
-AI-based recognition of players/targets from camera imagery. OpenRouter is a
-proposed external vision-model gateway, **not** an approved camera/Runtime contract.
-The existing Go/OpenCV ArUco helper remains responsible for marker IDs, relative
-angles and distance; its `DETECT` IPC must not be repurposed to upload images.
-AI inference must not be presented as providing stable player IDs, calibrated
-distances or geolocation unless those capabilities are separately validated.
+The October 2026 instructor update requires actual AI-based recognition of visible people.
+OpenRouter is the recorded NFR-1/C-8 demonstration exception. PR #174 implements
+`vision.recognize()` and `vision.status(result)` for owner review; the standalone
+`vision_tc_e2e` exercises the deterministic helper. Real-provider acceptance
+and its use by the actual Analyzer are tracked in #142.
 
-The desired AI response fields, owning process, image transport, validation,
-privacy constraints and offline/error behavior need to be specified with the
-Runtime owner before code changes. A remote API requires internet access and
-a secret API key. The local ArUco path must continue to work without internet,
-but it does not alone satisfy the new demonstration requirement. See
-`docs/ai-context/02-open-questions.md` → "AI target recognition".
+The Go/OpenCV detector continues to supply marker identity and geometry through
+the unchanged `DETECT` contract. The AI result supplies a separate presence status
+and optional image region, never a marker ID or world coordinates. Local operation
+does not require the cloud. Live frame ownership, consent and temporal alignment
+remain open. See [vision verification](../vision/openrouter-integration.md).
 
-The Analyzer should not contain shared target aggregation logic.
-
-It should not calculate the final system-wide target probability.
+Analyzer does not own shared aggregation or system-wide target probability.
 
 ## Map process
 
@@ -94,7 +88,8 @@ Its responsibilities include:
 - receiving aggregated target updates;
 - updating the visible map state.
 
-The exact UI structure is not fixed yet.
+The configured `.tc` Map owns the UI, including team classification, probability,
+confidence, age and the offline banner. The Go Map is retained for regression.
 
 ### Coordinate-only .tc increment (#109)
 
@@ -112,30 +107,20 @@ Broker integration and Runtime-to-WM contracts are unchanged.
 
 ### Analyzer coordinate calculation on .tc (#138)
 
-`app/analyzer/tc/observation.tc` implements the calculation of `spec/analyzer-observation.md` in the
-custom language: bearing, target latitude and longitude, the validation rules and the local
-confidence. `sin` and `cos` are written in `.tc` source. The program checks itself against the 16
-vectors of `spec/analyzer-observation-vectors.json`; the required CTest `analyzer_tc_observation_e2e`
-runs the real Compiler and VM.
-
-The program does not yet send an `Observation`: that needs String assembly and Float formatting
-(proposal #127), and the detection and device-pose inputs need `camera.detectMarkers()` in the
-Compiler, JSON access and the Runtime location, orientation and time APIs (#132-#134). See
-`app/analyzer/tc/README.md`.
+`app/analyzer/tc/observation.tc` implements the calculation in
+`spec/analyzer-observation.md`, including trigonometry and the 16 reference vectors.
+PR #169 added actual Observation construction and IPC; #172 added the configured
+Runtime camera/pose path; #176 adds independent formula and bounded failure tests
+with deterministic camera input. See [Analyzer verification](../../app/analyzer/tc/README.md).
 
 ### First .tc Map screen (#139)
 
-`app/map/tc/map.tc` renders one fixed Target through the Window Runtime from #136.
-Projection, inclusive geographic bounds, nonnegative nearest-pixel rounding/clamping and marker
-opacity are calculated in `.tc`, using existing scalar operations. No Float cast or new Runtime
-math API is added. The required `map_tc_window_e2e` checks real WM/headless frame pixels,
-outside-target omission, native/explicit closure and repeated launches.
-
-This increment depends on the merged Window Runtime PR #156 and its owner review; it does not
-assert that the proposed #128 interface is approved. Target data is a five-field scalar fixture,
-not JSON parsed through the pending #127/#132/#133 APIs. Broker/IPC reception on `.tc` belongs to
-the next increment; the working Go Map (#99) and coordinate regression (#109) remain available.
-See `app/map/tc/WINDOW.md` for the dependency revision, Linux commands and verification evidence.
+The unconfigured `map.tc` entry remains the fixed-window regression fixture.
+The configured entry now receives real IPC and Broker messages, uses the
+existing WM commands and renders local and remote state (#172/#175).
+`map_tc_window_e2e`, `map_tc_client_e2e` and `tactical_system_e2e` cover
+different levels of verification; the native Linux report is linked from
+[Map client](../../app/map/tc/CLIENT.md).
 
 ## IPC scenario
 
@@ -182,7 +167,8 @@ Map
 2D map
 ```
 
-The exact network transport and Broker protocol are not fixed yet.
+The TCP Broker protocol is fixed in `spec/broker-protocol.md`; the actual topics
+are `observations` and `targets.updated`.
 
 ## Target coordinates
 
@@ -195,7 +181,8 @@ The client calculates target coordinates using:
 
 The intended project scenario uses relatively short distances, so the coordinate calculation may remain intentionally simple.
 
-The exact calculation method is not fixed yet.
+The implemented local approximation and confidence policy are documented in
+`spec/analyzer-observation.md`; field calibration is still open.
 
 ## Target identification
 
@@ -211,7 +198,8 @@ The UI is intended to remain minimal.
 
 The main required visual feature is a simple 2D tactical map containing target markers.
 
-A WebView may be used to simplify implementation.
+The current Map uses native WM drawing. The following WebView idea remains
+unimplemented and is not required by the current native demonstration.
 
 Possible model:
 
@@ -240,7 +228,9 @@ Possible Activities include:
 
 The actual camera analysis may continue in the separate Analyzer process regardless of which Activity is currently visible.
 
-The exact Activity lifecycle and navigation model are not fixed yet.
+The minimal lifecycle and native close handling are documented in
+`spec/activity-lifecycle.md` and verified by #173. Multiple Activities and
+general navigation are still open.
 
 ## Local and shared target state
 
@@ -253,21 +243,20 @@ This distinction allows:
 - immediate local feedback;
 - later replacement or correction using shared state.
 
-The exact behavior is not fixed yet.
+The configured Map implements local-first rendering and distinguishes local
+confidence from aggregated probability. See `app/map/tc/CLIENT.md`.
 
 ## Failure handling
 
-Behavior for the following cases is still open:
-
-- Broker unavailable;
-- Target Service unavailable;
-- Analyzer process unavailable;
-- Map process restarted;
-- IPC connection lost;
-- stale target data;
-- missing camera or location data.
-
-These cases should remain simple unless the final project scenario requires more robust handling.
+- Broker transport loss retains accepted Map state, displays a stale banner,
+  and keeps the window closeable. Automatic reconnection and replay are absent.
+- Invalid IPC/Target input is rejected without stopping the configured Map.
+- Missing device pose prevents Observation creation. A camera Runtime error
+  ends Analyzer with a controlled nonzero status; automatic supervision is absent.
+- A silent Target Service behind a connected Broker cannot be distinguished
+  from an idle one using the current protocol.
+- Real sensors, frame alignment, long-running resource budgets and general
+  exception handling remain open.
 
 ## Design rules
 

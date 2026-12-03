@@ -181,6 +181,19 @@ WM/headless server and verifies message delivery, front-buffer pixels, redraws w
 recreation, validation and disconnect/close behavior. See `app/map/README.md` for one-command tests
 and manual Linux SDL2 steps. This increment does not implement #109 or any Runtime-to-WM API.
 
+### Current .tc integration (Sprint 5)
+
+The previous prototype sections are historical. The configured
+`app/analyzer/tc/observation.tc` and `app/map/tc/map.tc` run as independent
+VM processes. PRs #172 and #175 exercise local IPC, TCP Broker, the real
+Target Service, file-backed DBMS and WM, including offline display and window
+closure. #176 adds camera/device failure regressions with synthetic input.
+The Go Map is a regression prototype; it is not the final client.
+See [acceptance evidence](../testing/final-acceptance.md) for verified scope
+and remaining limitations. The six architectural views retain their distinct
+semantics; the optional still-image cloud path is separate from the offline
+process topology.
+
 ## AI target recognition requirement
 
 An October 2026 instructor update requires a demonstration of AI-based visual
