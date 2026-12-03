@@ -125,10 +125,28 @@ published. No extra `expired` field is introduced.
 
 The calculation and deduplication state may initially be kept in Target
 Service memory. Once its DBMS client is available, Target records can be
-stored through the already specified SQL interface. The exact history schema,
-recovery across process restarts, SQL cleanup and durable storage are **not**
-defined by this contract; the current SQL subset has no `DELETE` or
-transactions. An in-memory implementation must not claim restart persistence.
+stored through the already specified SQL interface. ### Bounded restart policy (#148, proposed for owner review)
+
+The internal `observations` SQL table stores the six wire fields and one
+additional `normalized_timestamp INTEGER` in the same INSERT. The extra column
+is not part of any application, IPC or Broker message. Raw and normalized times
+are both strictly newer for a given observer; replay of the same raw timestamp
+cannot gain freshness by arriving again.
+
+A single Target Service restores validated committed rows before subscribing.
+It retains the latest timestamps for deduplication, restores only unexpired
+latest evidence, and seeds the last Target/stale flag from persisted Targets.
+Normal periodic recomputation uses the original normalized timestamps and the
+current server clock; it never replays an unknown SQL write. An Observation
+committed before an interrupted Target write can be reconciled by recomputation.
+A persisted Target row does not prove delivery, so exactly-once publication is
+not guaranteed, including stale updates across crashes.
+
+The existing DBMS response limit (1 MiB per SELECT) bounds this recovery.
+Incompatible legacy schemas, invalid rows, partial nonempty schemas, oversized
+history and a clock behind persisted normalized times fail explicitly without
+deleting data. Use a new snapshot or agree on a migration. SQL cleanup, schema
+migration, automatic reconnection and transactions remain out of scope.
 
 ## Deterministic acceptance vectors
 
