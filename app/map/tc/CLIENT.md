@@ -20,6 +20,48 @@ JSON helpers and bounded IPC APIs are used without new signatures or wire fields
 
 ## Map configuration and display
 
+Run `./start-map` for the desktop view. Each client reads its own local
+image and bounds from its profile. On first use it displays the bundled map.
+The gear or `--image FILE --bounds SOUTH NORTH WEST EAST` changes the saved
+selection. Use `--client-dir DIR` for an independent profile. Each profile
+remembers its own team color after the first in-window selection. The Map
+toolbar shows the active color. Wheel and drag events adjust a transient
+viewport. Phone fixes include an accuracy area and may include a fresh
+local compass reading. The USB camera retries on the same handset after
+a disconnect. [Desktop controls](../../../docs/testing/session-map.md)
+The desktop launcher (`app/map/launch_session.py`) supplies the operator's
+team color, UI assets and an initial view. Map draws a settings gear over
+the top-left corner of the map. A click sends the `settings` action to the
+launcher on the VM's local socket. Map presents the settings panel in its
+current window and forwards clicks, typed text and editing keys through
+that socket. The launcher prepares the panel bitmap, applies local image
+and bounds changes, and handles the phone connection. Returning to the map
+shows the latest position and phone status in the same display mode.
+
+The camera button beside the gear opens a live thumbnail over the map.
+The host supplies the latest frame on the same local view channel. Map
+keeps its geographic projection and moves the thumbnail away from the
+operator's marker. Clicking the active button or opening settings stops
+the camera. [Desktop camera contract](../../../spec/map-rendering.md#local-camera-in-the-desktop-map)
+
+Connect the S23 from the settings panel or pass `--live-phone-position` at
+startup. The phone browser requests location permission when the operator
+taps **Start sharing**. The `--manual-position`, `--test-position`,
+`--ip-position` and `--phone-position` options supply a static starting
+position. The IP option estimates the public IPv4 network exit, and the
+one-time phone option requests a single reading from the Android browser.
+`--no-settings` retains the launch-only view and its title labels for
+one-time positions. [Operator instructions](../../../docs/testing/session-map.md)
+
+The desktop network page optionally enables a Broker connectivity check.
+Map uses its existing Runtime socket and a fresh diagnostic topic to verify
+each round trip. The desktop launcher saves the endpoint and opt-in per
+profile, schedules probes and backs off on failure. The status badge
+reflects this check only. No desktop phone fix, camera frame or local map
+appears on the wire. [Connection contract](../../../spec/map-rendering.md#desktop-broker-connection)
+
+### Configured Broker client
+
 The existing VM `--config` option supplies these Map-owned fields in `app`:
 
 | Field | Meaning |

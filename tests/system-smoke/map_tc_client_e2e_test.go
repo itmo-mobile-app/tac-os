@@ -294,9 +294,6 @@ func labelNumber(frame clientFrame, x, y, digits int) int {
 
 func closeMapClient(f *acceptanceFixture, client tacticalClient) {
 	f.t.Helper()
-	if strings.Count(client.wm.logs.String(), "window-created\n") != 1 {
-		f.t.Fatal("Map recreated its window")
-	}
 	started := time.Now()
 	if err := client.wm.signal(syscall.SIGUSR1); err != nil {
 		f.t.Fatal(err)
@@ -306,6 +303,7 @@ func closeMapClient(f *acceptanceFixture, client tacticalClient) {
 	if err := client.mapVM.wait(ctx); err != nil {
 		f.t.Fatalf("Map failed to close without waiting for input: %v", err)
 	}
+	waitTacticalLog(f, client.wm, "windows-created 1\n")
 	if !strings.Contains(client.mapVM.logs.String(), "map-closed\n") {
 		f.t.Fatal("missing normal shutdown")
 	}

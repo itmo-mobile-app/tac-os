@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Open Map with this desktop user's local image and bounds.
+set -eu
+
+repo=$(cd -- "$(dirname -- "$0")" && pwd)
+build=${TACOS_BUILD_DIR:-"$repo/build/platform-check"}
+
+usage() {
+    cat <<'HELP'
+Usage:
+  ./start-map [--client-dir DIR] [--team-color blue|red] [Map options]
+  ./start-map --image FILE --bounds SOUTH NORTH WEST EAST
+  ./start-map --map MAP.json
+  ./start-map --default-background
+
+Choose a PNG or JPEG and its geographic bounds with the gear in Map.
+Map restores the last local selection or opens the bundled map on first use.
+Select your team color on first launch or change it in the gear menu.
+Use --team-color for a single launch without changing the saved selection.
+Use --client-dir to keep separate profiles on the same computer.
+The default directory is ${XDG_DATA_HOME:-$HOME/.local/share}/tac-os/map.
+To check a Broker connection, open the gear, choose Network, and enter
+the server IPv4 address and TCP port (default 8080). Map starts offline
+until you opt in. Each profile remembers its network settings.
+See docs/testing/session-map.md for building the binaries and phone controls.
+HELP
+}
+fail() { echo "start-map: $*" >&2; exit 1; }
+
+if [[ ${1:-} == client ]]; then shift; fi
+case ${1:-} in
+    -h|--help) usage; exit 0 ;;
+    ''|-*) ;;
+    *) fail "unexpected argument '$1'. Run ./start-map to choose a local background." ;;
+esac
+[[ -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ]] || fail "run the Map client from a Linux graphical session"
+wm=${TACOS_WM:-"$build/wm-server-sdl"}
+if [[ -z ${TACOS_WM:-} && ! -x $wm ]]; then wm="$build/wm-server"; fi
+[[ -x $wm ]] || fail "missing SDL window manager $wm (build it with go build -tags sdl)"
+python=${TACOS_PYTHON:-python3}
+if [[ -z ${TACOS_PYTHON:-} && -x $repo/build/map-image-env/bin/python3 ]]; then
+    python="$repo/build/map-image-env/bin/python3"
+fi
+
+# The prepared ARM64 guest has unpacked SDL and ADB libraries.
+usb="$repo/build/s23-tools"
+sdl_libs="$usb/camera-root/usr/lib/aarch64-linux-gnu/sdl2-classic"
+wm_libs=${LD_LIBRARY_PATH:-}
+if [[ -d $sdl_libs ]]; then
+    wm_libs="$sdl_libs${wm_libs:+:$wm_libs}"
+    export LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-1}
+fi
+if ! command -v adb >/dev/null && [[ -x $usb/root/usr/bin/adb ]]; then
+    export PATH="$usb/root/usr/bin:$PATH"
+    export LD_LIBRARY_PATH="$usb/root/usr/lib/aarch64-linux-gnu/android${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+if [[ -n ${WAYLAND_DISPLAY:-} ]]; then export SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-wayland}; fi
+
+session=$(mktemp -d "${TMPDIR:-/tmp}/tac-map-client-XXXXXXXX")
+app_pid=''
+wm_pid=''
+cleanup() {
+    if [[ -n $app_pid ]]; then
+        # Also stop a VM that was still starting when the WM exited.
+        kill -- "-$app_pid" 2>/dev/null || kill "$app_pid" 2>/dev/null || true
+        wait "$app_pid" 2>/dev/null || true
+    fi
+    if [[ -n $wm_pid ]]; then
+        kill "$wm_pid" 2>/dev/null || true
+        wait "$wm_pid" 2>/dev/null || true
+    fi
+    rm -f -- "$session/wm" "$session/events"
+    rmdir -- "$session"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+LD_LIBRARY_PATH="$wm_libs" "$wm" -backend sdl -socket "$session/wm" -events "$session/events" &
+wm_pid=$!
+for (( attempt=0; attempt<100; attempt++ )); do
+    if [[ -S $session/wm && -S $session/events ]]; then break; fi
+    kill -0 "$wm_pid" 2>/dev/null || fail "window manager exited during startup"
+    sleep .05
+done
+[[ -S $session/wm && -S $session/events ]] || fail "timed out waiting for the window manager"
+
+profile=${XDG_DATA_HOME:-"$HOME/.local/share"}/tac-os/map
+setsid "$python" -B "$repo/app/map/launch_session.py" --wm-socket-dir "$session" \
+    --client-dir "$profile" "$@" <&0 &
+app_pid=$!
+status=0
+wait -n -p finished "$app_pid" "$wm_pid" || status=$?
+if [[ ${finished:-} == "$wm_pid" ]]; then
+    wm_pid=''
+    fail "window manager stopped while the client was running"
+fi
+app_pid=''
+exit "$status"

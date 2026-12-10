@@ -263,14 +263,509 @@ fun markOffline() {
     runtime.log("map-broker-offline");
 }
 
+fun withinSpan(value: Float, low: Float, high: Float): Bool {
+    if (value < low) { return false; }
+    return value <= high;
+}
+
+fun ownColumn(lon: Float, west: Float, east: Float): Int {
+    if (!withinSpan(lon, west, east)) { return -1; }
+    return roundedPixel((lon - west) / (east - west) * 960.0, 960);
+}
+
+fun ownRow(lat: Float, south: Float, north: Float): Int {
+    if (!withinSpan(lat, south, north)) { return -1; }
+    return roundedPixel((north - lat) / (north - south) * 640.0, 640);
+}
+
+fun onMap(x: Int, y: Int): Bool {
+    if (x < 0) { return false; }
+    return y >= 0;
+}
+
+fun drawOwnBackground(image: String, x: Int, y: Int) {
+    window.beginFrame(255, 255, 255, 255);
+    window.drawImage(image, 0, 0, 960, 640);
+    drawOwnPoint(x, y);
+}
+
+fun drawOwnPoint(x: Int, y: Int) {
+    if (onMap(x, y)) {
+        window.drawCircle(x, y, 8, 255, 255, 255, 255);
+        window.drawCircle(x, y, 6, 56, 46, 135, 255);
+        window.drawCircle(x, y, 2, 255, 255, 255, 255);
+    }
+}
+
+fun drawPositionFooter(assets: String, label: String, radius: Int) {
+    // At the south edge a marker can extend below the geographic image.
+    window.drawImage(text.concat(assets, "/phone-footer.png"), 0, 640, 960, 28);
+    if (label != "") {
+        window.drawImage(text.concat(text.concat(assets, "/"), text.concat(label, ".png")), 4, 643, 292, 22);
+    }
+    if (radius >= 0) {
+        let digits: Int = 1;
+        let remaining: Int = radius;
+        while (remaining >= 10) {
+            remaining = remaining / 10;
+            digits = digits + 1;
+        }
+        number(assets, radius, digits, 300, 646);
+    }
+}
+
+fun drawPhoneFrame(image: String, assets: String, status: String, x: Int, y: Int, radius: Int) {
+    drawOwnBackground(image, x, y);
+    drawPositionFooter(assets, text.concat("phone-", status), radius);
+    window.present();
+}
+
+fun knownPhoneStatus(status: String): Bool {
+    if (status == "waiting") { return true; }
+    if (status == "stale") { return true; }
+    if (status == "stopped") { return true; }
+    if (status == "denied") { return true; }
+    return status == "unavailable";
+}
+
+// Keep the most recent reading when callbacks arrive while WM is presenting.
+fun latestHostUpdate(): String {
+    let latest: String = "";
+    let count: Int = 0;
+    while (count < 16) {
+        const packet: String = runtime.pollHostUpdate();
+        if (packet == "") { return latest; }
+        latest = packet;
+        count = count + 1;
+    }
+    return latest;
+}
+
+fun showLivePhone(image: String, title: String, assets: String, south: Float, north: Float, west: Float, east: Float) {
+    window.create(text.concat(title, " | Live phone location"), 960, 668);
+    drawPhoneFrame(image, assets, "waiting", -1, -1, -1);
+    window.show();
+    runtime.log("map-background-ready");
+    while (window.pollEvent(50) != "window_close") {
+        const update: String = latestHostUpdate();
+        if (update != "") {
+            let status: String = json.getString(update, "status");
+            let x: Int = -1;
+            let y: Int = -1;
+            let radius: Int = -1;
+            if (status == "fix") {
+                const lat: Float = json.getFloat(update, "latitude");
+                const lon: Float = json.getFloat(update, "longitude");
+                radius = json.getInt(update, "accuracyM");
+                if (radius > 2147483647) { radius = -1; }
+                if (radius < 0) {
+                    status = "unavailable";
+                    radius = -1;
+                } else {
+                    x = ownColumn(lon, west, east);
+                    y = ownRow(lat, south, north);
+                    if (!onMap(x, y)) { status = "outside"; }
+                }
+            } else if (!knownPhoneStatus(status)) { status = "unavailable"; }
+            drawPhoneFrame(image, assets, status, x, y, radius);
+        }
+    }
+    window.close();
+}
+
+// Older settings hosts do not advertise the local camera control.
+fun cameraMode(view: String): String {
+    if (json.hasKey(view, "cameraStatus")) { return json.getString(view, "cameraStatus"); }
+    return "";
+}
+
+fun inPixelRange(value: Int, start: Int, end: Int): Bool {
+    if (value < start) { return false; }
+    return value < end;
+}
+
+fun drawCamera(view: String, assets: String, top: Int, controls: Int) {
+    const mode: String = cameraMode(view);
+    if (mode == "") { return; }
+    if (mode == "off") {
+        window.drawImage(text.concat(assets, "/camera-open.png"), 64, controls, 136, 44);
+        return;
+    }
+
+    window.drawImage(text.concat(assets, "/camera-close.png"), 64, controls, 136, 44);
+    if (mode == "live") {
+        window.drawImage(text.concat(assets, "/camera-live.png"), 616, top, 336, 220);
+        window.drawImage(json.getString(view, "cameraFrame"), 624, top + 32, 320, 180);
+    } else if (mode == "starting") {
+        window.drawImage(text.concat(assets, "/camera-starting.png"), 616, top, 336, 220);
+    } else {
+        window.drawImage(text.concat(assets, "/camera-error.png"), 616, top, 336, 220);
+    }
+}
+
+fun drawViewport(view: String, assets: String, x: Int, y: Int) {
+    window.beginFrame(255, 255, 255, 255);
+    const image: String = json.getString(view, "image");
+    if (json.hasKey(view, "imageWidth")) {
+        window.drawImage(image, json.getInt(view, "imageX"), json.getInt(view, "imageY"),
+                         json.getInt(view, "imageWidth"), json.getInt(view, "imageHeight"));
+    } else {
+        window.drawImage(image, 0, 0, 960, 640);
+    }
+    if (onMap(x, y)) {
+        if (json.hasKey(view, "accuracyX")) {
+            const rx: Int = json.getInt(view, "accuracyX");
+            const ry: Int = json.getInt(view, "accuracyY");
+            if (rx > 0) {
+                if (ry > 0) {
+                    window.drawImage(text.concat(assets, "/accuracy.png"), x - rx, y - ry, rx * 2, ry * 2);
+                }
+            }
+        }
+    }
+    drawOwnPoint(x, y);
+}
+
+// Keep the full 8-pixel position marker outside each control.
+fun mapLayout(x: Int, y: Int): String {
+    if (inPixelRange(x, 4, 336)) {
+        if (inPixelRange(y, 4, 64)) { return "lower-toolbar"; }
+    }
+    if (inPixelRange(x, 4, 64)) {
+        if (inPixelRange(y, 244, 392)) { return "right-navigation"; }
+    }
+    if (x >= 608) {
+        if (inPixelRange(y, 0, 240)) { return "lower-camera"; }
+    }
+    return "normal";
+}
+
+fun toolbarTop(layout: String): Int {
+    if (layout == "lower-toolbar") { return 76; }
+    return 12;
+}
+
+fun cameraPaneTop(layout: String): Int {
+    if (layout == "lower-camera") { return 408; }
+    return 12;
+}
+
+fun navigationLeft(layout: String): Int {
+    if (layout == "right-navigation") { return 904; }
+    return 12;
+}
+
+// The host sends an entire local view, including the active image and bounds.
+// Hit testing uses the same layout as the last presented frame.
+fun drawSettingsView(view: String, assets: String): String {
+    if (json.hasKey(view, "settingsPanel")) {
+        window.beginFrame(255, 255, 255, 255);
+        window.drawImage(json.getString(view, "settingsPanel"), 0, 0, 960, 668);
+        window.present();
+        return "normal";
+    }
+    const status: String = json.getString(view, "status");
+    let label: String = "";
+    let radius: Int = -1;
+    let positioned: Bool = false;
+    if (status == "fix") { label = "phone-fix"; positioned = true; }
+    else if (status == "phone") { label = "view-phone"; positioned = true; }
+    else if (status == "manual") { label = "view-manual"; positioned = true; }
+    else if (status == "test") { label = "view-test"; positioned = true; }
+    else if (status == "ip") {
+        positioned = true;
+        label = "view-ip-unknown";
+        if (json.hasKey(view, "accuracyKm")) {
+            radius = json.getInt(view, "accuracyKm");
+            if (radius <= 0) { runtime.log("map-invalid-ip-accuracy"); return "invalid"; }
+            label = "view-ip";
+        }
+    } else if (knownPhoneStatus(status)) { label = text.concat("phone-", status); }
+    else if (status != "background") { runtime.log("map-invalid-view-status"); return "invalid"; }
+
+    let x: Int = -1;
+    let y: Int = -1;
+    let outside: Bool = false;
+    if (positioned) {
+        const south: Float = json.getFloat(view, "latMin");
+        const north: Float = json.getFloat(view, "latMax");
+        const west: Float = json.getFloat(view, "lonMin");
+        const east: Float = json.getFloat(view, "lonMax");
+        if (south >= north) { runtime.log("map-invalid-latitude-bounds"); return "invalid"; }
+        if (west >= east) { runtime.log("map-invalid-longitude-bounds"); return "invalid"; }
+        x = ownColumn(json.getFloat(view, "longitude"), west, east);
+        y = ownRow(json.getFloat(view, "latitude"), south, north);
+        outside = !onMap(x, y);
+        if (status == "phone") {
+            radius = json.getInt(view, "accuracyM");
+            if (radius < 0) { runtime.log("map-invalid-phone-accuracy"); return "invalid"; }
+        } else if (status == "fix") {
+            radius = json.getInt(view, "accuracyM");
+            if (radius < 0) { runtime.log("map-invalid-phone-accuracy"); return "invalid"; }
+            if (outside) { label = "phone-outside"; outside = false; }
+        }
+        if (radius > 2147483647) { runtime.log("map-invalid-position-accuracy"); return "invalid"; }
+    }
+    drawViewport(view, assets, x, y);
+    if (json.hasKey(view, "outsideView")) {
+        if (status == "fix") { label = "phone-fix"; }
+        outside = false;
+    }
+    drawPositionFooter(assets, label, radius);
+    if (json.hasKey(view, "outsideView")) {
+        window.drawImage(text.concat(assets, "/offscreen.png"), 442, 643, 175, 22);
+    }
+    if (json.hasKey(view, "headingDeg")) {
+        const heading: Int = json.getInt(view, "headingDeg");
+        window.drawImage(text.concat(assets, "/compass.png"), 628, 643, 132, 22);
+        number(assets, heading, 3, 695, 646);
+    }
+    if (outside) {
+        window.drawImage(text.concat(assets, "/view-outside.png"), 460, 643, 292, 22);
+    }
+    if (json.hasKey(view, "brokerStatus")) {
+        const link: String = json.getString(view, "brokerStatus");
+        const badge: String = text.concat(text.concat(assets, "/broker-"), text.concat(link, ".png"));
+        window.drawImage(badge, 764, 642, 192, 24);
+    }
+    const layout: String = mapLayout(x, y);
+    const top: Int = toolbarTop(layout);
+    window.drawImage(text.concat(assets, "/settings-gear.png"), 12, top, 44, 44);
+    if (json.hasKey(view, "teamColor")) {
+        const color: String = json.getString(view, "teamColor");
+        if (color == "blue") {
+            window.drawImage(text.concat(assets, "/team-blue.png"), 208, top, 120, 44);
+        } else if (color == "red") {
+            window.drawImage(text.concat(assets, "/team-red.png"), 208, top, 120, 44);
+        }
+        window.drawImage(text.concat(assets, "/navigation.png"), navigationLeft(layout), 252, 44, 132);
+    }
+    drawCamera(view, assets, cameraPaneTop(layout), top);
+    window.present();
+    return layout;
+}
+
+fun mapAction(event: String, mode: String, layout: String): String {
+    const kind: String = json.getString(event, "event");
+    if (kind == "pointer_drag") { return event; }
+    if (kind == "pointer_wheel") { return event; }
+    if (kind != "pointer_click") { return ""; }
+    const x: Int = json.getInt(event, "x");
+    const y: Int = json.getInt(event, "y");
+    const nav: Int = navigationLeft(layout);
+    if (inPixelRange(x, nav, nav + 44)) {
+        if (inPixelRange(y, 252, 296)) { return "map.in"; }
+        if (inPixelRange(y, 296, 340)) { return "map.out"; }
+        if (inPixelRange(y, 340, 384)) { return "map.fit"; }
+    }
+    const top: Int = toolbarTop(layout);
+    if (inPixelRange(y, top, top + 44)) {
+        if (inPixelRange(x, 12, 56)) { return "settings"; }
+        if (mode == "") { return ""; }
+        if (inPixelRange(x, 64, 200)) {
+            if (mode == "off") { return "camera.start"; }
+            return "camera.stop";
+        }
+    }
+    if (mode == "error") {
+        const cameraTop: Int = cameraPaneTop(layout);
+        if (inPixelRange(x, 719, 849)) {
+            if (inPixelRange(y, cameraTop + 139, cameraTop + 175)) { return "camera.start"; }
+        }
+    }
+    return "";
+}
+
+// A diagnostic subscription checks the Broker independently of any app data.
+fun openProbe(view: String, topic: String): Bool {
+    if (broker.connect(json.getString(view, "brokerHost"), json.getInt(view, "brokerPort"), 150) != 0) {
+        return false;
+    }
+    return broker.subscribe(topic) == 0;
+}
+
+fun probePayload(sequence: Int): String {
+    return text.concat(text.concat("{\"seq\":", text.fromInt(sequence)), "}");
+}
+
+fun showSettingsWindow(config: String) {
+    const team: String = json.getString(config, "teamColor");
+    if (team != "") {
+        if (team != "red") {
+            if (team != "blue") { runtime.log("map-invalid-team-color"); return; }
+        }
+    }
+    const assets: String = json.getString(config, "settingsAssets");
+    window.create("Session map", 960, 668);
+    if (window.enablePointerEvents() != 0) { runtime.log("map-pointer-unavailable"); window.close(); return; }
+    const initial: String = json.getString(config, "initialView");
+    let mode: String = cameraMode(initial);
+    let panelOpen: Bool = json.hasKey(initial, "settingsPanel");
+    if (panelOpen) { window.setTextInput(true); }
+    let layout: String = drawSettingsView(initial, assets);
+    if (layout == "invalid") { window.close(); return; }
+    window.show();
+    runtime.log("map-background-ready");
+    let action: String = "";
+    let blockedSince: Int = 0;
+    let session: String = "";
+    let topic: String = "";
+    let sequence: Int = 0;
+    let checking: Bool = false;
+    let reply: String = "";
+    while (true) {
+        if (action == "") {
+            const event: String = window.pollEvent(30);
+            if (event == "window_close") { window.close(); return; }
+            if (event != "") {
+                if (panelOpen) { action = event; }
+                else { action = mapAction(event, mode, layout); }
+            }
+        }
+        if (action != "") {
+            // Leave subsequent input in WM's event socket until this packet is sent.
+            if (runtime.sendHostActionWait(action, 30) == 1) {
+                action = "";
+                blockedSince = 0;
+            } else if (blockedSince == 0) {
+                blockedSince = time.nowMs();
+            } else if (time.nowMs() - blockedSince >= 5000) {
+                runtime.log("map-host-input-timeout");
+                window.close();
+                return;
+            }
+        }
+        const view: String = latestHostUpdate();
+        if (view != "") {
+            let requested: String = "";
+            if (json.hasKey(view, "brokerSession")) { requested = json.getString(view, "brokerSession"); }
+            if (requested != session) {
+                broker.close();
+                session = requested;
+                reply = "";
+                sequence = 0;
+                checking = false;
+                if (session != "") {
+                    topic = text.concat("health.map.", session);
+                    checking = openProbe(view, topic);
+                    if (!checking) { reply = text.concat("broker.lost ", session); }
+                }
+            }
+            if (checking) {
+                const next: Int = json.getInt(view, "brokerProbe");
+                if (next != sequence) {
+                    sequence = next;
+                    if (broker.publish(topic, probePayload(sequence)) != 0) {
+                        checking = false;
+                        reply = text.concat("broker.lost ", session);
+                    }
+                }
+            }
+            const nextPanel: Bool = json.hasKey(view, "settingsPanel");
+            if (nextPanel != panelOpen) {
+                window.setTextInput(nextPanel);
+                panelOpen = nextPanel;
+            }
+            const nextLayout: String = drawSettingsView(view, assets);
+            if (nextLayout != "invalid") {
+                mode = cameraMode(view);
+                layout = nextLayout;
+            }
+        }
+        if (checking) {
+            const result: Int = broker.receive(0);
+            if (result < 0) {
+                checking = false;
+                reply = text.concat("broker.lost ", session);
+            } else if (result == 1) {
+                if (broker.topic() == topic) {
+                    if (broker.payload() == probePayload(sequence)) {
+                        reply = text.concat(text.concat("broker.ok ", session), text.concat(" ", text.fromInt(sequence)));
+                    }
+                }
+            }
+        }
+        if (reply != "") {
+            if (runtime.sendHostAction(reply) == 1) { reply = ""; }
+        }
+    }
+}
+
+fun showBackground(image: String, team: String, config: String) {
+    if (team != "red") {
+        if (team != "blue") { runtime.log("map-invalid-team-color"); return; }
+    }
+    let title: String = text.concat("Session map - ", team);
+    let x: Int = -1;
+    let y: Int = -1;
+    if (json.hasKey(config, "ownPositionSource")) {
+        const source: String = json.getString(config, "ownPositionSource");
+        const south: Float = json.getFloat(config, "latMin");
+        const north: Float = json.getFloat(config, "latMax");
+        const west: Float = json.getFloat(config, "lonMin");
+        const east: Float = json.getFloat(config, "lonMax");
+        if (south >= north) { runtime.log("map-invalid-latitude-bounds"); return; }
+        if (west >= east) { runtime.log("map-invalid-longitude-bounds"); return; }
+        if (source == "phone-live") {
+            showLivePhone(image, title, json.getString(config, "liveAssets"), south, north, west, east);
+            return;
+        }
+        if (source == "test") { title = text.concat(title, " | Own position (TEST)"); }
+        else if (source == "manual") { title = text.concat(title, " | Own position (manual)"); }
+        else if (source == "phone") {
+            if (!json.hasKey(config, "ownAccuracyM")) { runtime.log("map-missing-phone-accuracy"); return; }
+            const meters: Int = json.getInt(config, "ownAccuracyM");
+            if (meters < 0) { runtime.log("map-invalid-phone-accuracy"); return; }
+            title = text.concat(title, " | Phone location (radius ");
+            title = text.concat(title, text.fromInt(meters));
+            title = text.concat(title, " m)");
+        }
+        else if (source == "ip") {
+            if (json.hasKey(config, "ownAccuracyKm")) {
+                const radius: Int = json.getInt(config, "ownAccuracyKm");
+                if (radius <= 0) { runtime.log("map-invalid-ip-accuracy"); return; }
+                title = text.concat(title, " | IP estimate (radius ");
+                title = text.concat(title, text.fromInt(radius));
+                title = text.concat(title, " km)");
+            } else { title = text.concat(title, " | IP estimate (radius unknown)"); }
+        } else { runtime.log("map-invalid-own-position-source"); return; }
+        const lat: Float = json.getFloat(config, "ownLatitude");
+        const lon: Float = json.getFloat(config, "ownLongitude");
+        x = ownColumn(lon, west, east);
+        y = ownRow(lat, south, north);
+        if (!onMap(x, y)) {
+            if (source == "ip") { title = text.concat(title, " - estimate center outside map"); }
+            else { title = text.concat(title, " - outside map"); }
+            runtime.log("map-own-position-outside");
+        }
+    }
+    window.create(title, 960, 640);
+    drawOwnBackground(image, x, y);
+    window.present();
+    window.show();
+    runtime.log("map-background-ready");
+    while (window.pollEvent(250) != "window_close") {
+    }
+    window.close();
+}
+
 fun main() {
     const config: String = runtime.launchConfig();
     if (config == "") {
         windowFixture();
         return;
     }
+    if (json.hasKey(config, "settingsAssets")) {
+        showSettingsWindow(config);
+        broker.close();
+        return;
+    }
     const image: String = json.getString(config, "image");
     const ui: String = json.getString(config, "uiDirectory");
+    if (ui == "") {
+        showBackground(image, json.getString(config, "teamColor"), config);
+        return;
+    }
     const ownTeam: Int = json.getInt(config, "ownTeam");
     if (ownTeam < 0) { runtime.log("map-invalid-team"); return; }
     if (ownTeam > 5) { runtime.log("map-invalid-team"); return; }

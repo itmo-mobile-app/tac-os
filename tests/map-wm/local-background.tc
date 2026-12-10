@@ -1,0 +1,9 @@
+fun main() {
+    const image: String = json.getString(runtime.launchConfig(), "image");
+    window.create("Local background", 960, 640);
+    window.beginFrame(0, 0, 0, 255);
+    window.drawImage(image, 0, 0, 960, 640);
+    window.present();
+    window.show();
+    window.close();
+}

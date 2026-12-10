@@ -4,6 +4,24 @@ Go 1.22+ prototype outside the VM. Only the standard library is used.
 The offline demo remains available; issue #99 adds a TCP Broker mode with live targets.
 Analyzer IPC, aggregation and `.tc` code are not implemented by this increment.
 
+## Check a local background
+
+From `app/map`, check a local image and its metadata before opening a window.
+The bundled sample can be used directly.
+
+```bash
+go run ./cmd/map-asset-check assets/test-map.json
+```
+
+For a custom background, supply the path to its version-1 JSON file. Use a PNG
+that you have permission to use and supply its actual geographic bounds. The
+checker resolves the image path relative to that JSON file. It prints the
+dimensions and resolved PNG path on success and exits with an error if the
+metadata or image cannot be read. It works offline. See the
+[asset format](../../spec/map-rendering.md#coordinates-and-assets).
+
+## Run the Go prototype
+
 From `app/map`, render the test map locally:
 
 ```bash

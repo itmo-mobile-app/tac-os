@@ -66,14 +66,28 @@ func LoadConfig(path string) (Config, error) {
 	}
 	decoder := json.NewDecoder(io.LimitReader(file, 64*1024))
 	decoder.DisallowUnknownFields()
-	var cfg Config
-	if err := decoder.Decode(&cfg); err != nil {
+	var metadata struct {
+		Config
+		Bounds struct {
+			LatMin *float64 `json:"latMin"`
+			LatMax *float64 `json:"latMax"`
+			LonMin *float64 `json:"lonMin"`
+			LonMax *float64 `json:"lonMax"`
+		} `json:"bounds"`
+	}
+	if err := decoder.Decode(&metadata); err != nil {
 		return Config{}, fmt.Errorf("decode map configuration %s: %w", path, err)
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return Config{}, fmt.Errorf("map configuration must contain exactly one JSON object")
 	}
+	b := metadata.Bounds
+	if b.LatMin == nil || b.LatMax == nil || b.LonMin == nil || b.LonMax == nil {
+		return Config{}, fmt.Errorf("map configuration %s: bounds require numeric latMin, latMax, lonMin and lonMax", path)
+	}
+	cfg := metadata.Config
+	cfg.Bounds = Bounds{LatMin: *b.LatMin, LatMax: *b.LatMax, LonMin: *b.LonMin, LonMax: *b.LonMax}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -95,6 +109,18 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if imageConfig.Width != cfg.Width || imageConfig.Height != cfg.Height {
 		return Config{}, fmt.Errorf("PNG is %dx%d, metadata is %dx%d", imageConfig.Width, imageConfig.Height, cfg.Width, cfg.Height)
+	}
+	if _, err := imageFile.Seek(0, io.SeekStart); err != nil {
+		return Config{}, fmt.Errorf("rewind map PNG %s: %w", cfg.Image, err)
+	}
+	if _, err := png.Decode(imageFile); err != nil {
+		return Config{}, fmt.Errorf("decode map PNG %s: %w", cfg.Image, err)
+	}
+	var extraByte [1]byte
+	if _, err := io.ReadFull(imageFile, extraByte[:]); err == nil {
+		return Config{}, fmt.Errorf("unexpected bytes after the PNG end: %s", cfg.Image)
+	} else if err != io.EOF {
+		return Config{}, fmt.Errorf("check map PNG end %s: %w", cfg.Image, err)
 	}
 	return cfg, nil
 }

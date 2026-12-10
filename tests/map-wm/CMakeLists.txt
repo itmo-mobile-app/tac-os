@@ -52,3 +52,71 @@ add_test(NAME map_runtime_wm_failures_e2e
         "${WINDOW_RUNTIME_BYTECODE}")
 
 set_tests_properties(map_runtime_wm_failures_e2e PROPERTIES TIMEOUT 20)
+
+add_test(NAME map_local_background_two_clients
+    COMMAND "${CMAKE_COMMAND}" -E env
+        "GOWORK=off"
+        "TACOS_BACKGROUND_TACC=${TACOS_TACC}"
+        "TACOS_BACKGROUND_VM=$<TARGET_FILE:tacvm>"
+        "TACOS_BACKGROUND_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/local-background.tc"
+        "${TACOS_GO_EXECUTABLE}" test -count=1
+        -run "^TestLocalBackgroundTwoClients$" ./backend/headless)
+set_tests_properties(map_local_background_two_clients PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/window-manager"
+    TIMEOUT 120)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME map_session_image_inputs
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_session_images.py")
+    add_test(NAME map_session_settings_panel
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_settings_panel.py")
+    add_test(NAME map_broker_link
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_broker_link.py")
+    add_test(NAME map_viewport
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_viewport.py")
+    add_test(NAME map_session_phone_camera
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_phone_camera.py")
+    set_tests_properties(map_session_phone_camera PROPERTIES TIMEOUT 20)
+    find_program(TACOS_JWM jwm)
+    if(TACOS_PREVIEW_WM AND TACOS_XVFB_RUN AND TACOS_JWM)
+        foreach(view IN ITEMS settings camera broker navigation)
+            add_test(NAME map_${view}_window_x11
+                COMMAND "${TACOS_XVFB_RUN}" -a -s "-screen 0 1280x800x24 -nolisten tcp"
+                    "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/in_window_${view}_x11.py"
+                    "${TACOS_PREVIEW_WM}" "$<TARGET_FILE:tacvm>"
+                    "${CMAKE_BINARY_DIR}/tests/map-tc/map.bc")
+            set_tests_properties(map_${view}_window_x11 PROPERTIES
+                ENVIRONMENT "SDL_VIDEODRIVER=x11;LC_ALL=C" TIMEOUT 60)
+        endforeach()
+    endif()
+    if(TACOS_PREVIEW_WM AND TACOS_XVFB_RUN)
+        add_test(NAME map_local_clients_x11
+            COMMAND "${TACOS_XVFB_RUN}" -a -s "-screen 0 1280x800x24 -nolisten tcp"
+                "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/local_clients_x11.py"
+                "${CMAKE_BINARY_DIR}" "${TACOS_PREVIEW_WM}")
+        set_tests_properties(map_local_clients_x11 PROPERTIES ENVIRONMENT "LC_ALL=C" TIMEOUT 60)
+    endif()
+    add_test(NAME map_session_ip_position
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_ip_position.py")
+    add_test(NAME map_session_phone_position
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_phone_position.py")
+    set_tests_properties(map_session_phone_position PROPERTIES TIMEOUT 20)
+    find_program(TACOS_NODE_EXECUTABLE NAMES node nodejs)
+    if(TACOS_NODE_EXECUTABLE)
+        add_test(NAME map_session_phone_page
+            COMMAND "${TACOS_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_phone_position_page.mjs")
+    endif()
+    add_test(NAME map_session_background_two_clients
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "GOWORK=off"
+            "TACOS_SESSION_BACKGROUND_ROOT=${CMAKE_SOURCE_DIR}"
+            "TACOS_SESSION_PYTHON=${Python3_EXECUTABLE}"
+            "TACOS_BACKGROUND_TACC=${TACOS_TACC}"
+            "TACOS_BACKGROUND_VM=$<TARGET_FILE:tacvm>"
+            "${TACOS_GO_EXECUTABLE}" test -race -count=1
+            -run "^TestSessionBackgroundTwoClients$" ./backend/headless)
+    set_tests_properties(map_session_background_two_clients PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/window-manager"
+        TIMEOUT 180)
+endif()

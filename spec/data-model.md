@@ -5,6 +5,10 @@ Status: approved by the Broker and Target Service, Analyzer, and Tactical Map ow
 This document formalizes the shared structures introduced conceptually in
 `docs/ai-context/04-data-model.md`, for use by `spec/ipc.md` and `spec/broker-protocol.md`.
 
+The approved tables below describe the current wire format. A compatible representation
+of an unknown team and owner review are pending in #150. An operator's own GPS point
+stays in their local [Map view](map-rendering.md#local-session-settings).
+
 ## Observation
 
 Produced by Analyzer, sent to Map over IPC, and published by Map to the Broker.
