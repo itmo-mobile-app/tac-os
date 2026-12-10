@@ -109,23 +109,25 @@ content to the requirements but cannot remove a required platform component.
 
 - T-1. Every step is a small verifiable increment (see `AGENTS.md`).
 - T-2. The nine areas are isolated by ownership and can be developed in parallel.
-- T-3. The project is finished by early December, ideally within two months.
+- T-3. The original plan targeted early December. The special sprint in #126 has no new deadline.
 - T-4. Game rules that are not decided are kept as open questions, not decided implicitly in code.
 
 ## Functional requirements
 
-Each requirement lists the components that implement it.
+Each requirement lists the responsible components. The December special sprint
+in [#126](https://github.com/itmo-mobile-app/tac-os/issues/126) defines the
+acceptance criteria. The new requirements below are pending system acceptance in #187.
 
 ### Detection (client)
 
 | ID | Requirement | Components |
 | --- | --- | --- |
 | FR-1 | A Runtime-managed detector reads camera frames for the app | Runtime, Marker Detector |
-| FR-2 | Demonstrate AI recognition of visible players/targets (C-13); retain ArUco marker IDs, angles and distances via Runtime. AI interface pending. | Analyzer, Runtime, Marker Detector |
+| FR-2 | An observation about another player requires an OpenRouter `present` result on an authorized image. Suppress publication for `absent`, `uncertain`, HTTP 429, timeout, network failure or invalid response. ArUco retains its identity and geometry role. | Analyzer, Runtime, Marker Detector |
 | FR-3 | The detector estimates the camera-relative angle and distance to a marker and exposes them through Runtime | Marker Detector, Runtime, Analyzer |
-| FR-4 | The app reads the device position and orientation | Analyzer, Runtime |
+| FR-4 | The laptop supplies the position and compass for Runtime sensor input. The operator can share one position from their own connected phone or watch it move in their local Map window. The window identifies the source and reports the phone's accuracy in meters. Fixed test input must be labelled. | Analyzer, Runtime, Map |
 | FR-5 | The app calculates the target coordinates and creates an `Observation` with a confidence value | Analyzer (`spec/analyzer-observation.md`) |
-| FR-6 | The app tells teammates from opponents by the marker, and the Map shows them differently | Analyzer, Map (marker ID encodes team as `id / 12`; which teams participate in a particular match is separate) |
+| FR-6 | For a confirmed player, team membership comes from the player's team color. Ignore color on unrelated objects. An undetermined team is represented by `team = -1` and displayed as `?`. | Analyzer, Map |
 
 ### Map (client)
 
@@ -136,7 +138,7 @@ Each requirement lists the components that implement it.
 | FR-9 | The Map publishes observations to the central node (`observations` topic) | Map, Broker |
 | FR-10 | The Map subscribes to aggregated targets (`targets.updated` topic) and updates the map | Map, Broker |
 | FR-11 | The Map shows every target with its probability and how long ago it was seen | Map, Window Manager |
-| FR-12 | The Map shows the player's own position | Map, Runtime |
+| FR-12 | At launch the user selects their team color. Their own GPS fix stays on their client and appears as a distinct symbol in their Map window, independently of camera or AI availability. | Tactical App, Runtime |
 | FR-13 | When the central node is unavailable, the Map keeps the last known targets and shows that the data is stale | Map (behavior not decided, see open questions → "Application") |
 
 ### Central node
@@ -158,15 +160,21 @@ Each requirement lists the components that implement it.
 | FR-21 | Applications create and show windows and receive input through the Window Manager | Window Manager, Runtime |
 | FR-22 | Applications have an Activity-like lifecycle | Runtime, Window Manager |
 
+### Local map background
+
+| ID | Requirement | Components |
+| --- | --- | --- |
+| FR-23 | Each client lets its user select a licensed or user-owned image and geographic bounds at launch or in Map settings. The client stores and restores this pair locally. It works offline and keeps the image and bounds on that client. | Map, Window Manager |
+
 ## Non-functional requirements
 
 | ID | Requirement |
 | --- | --- |
-| NFR-1 | The whole system works in a local network without internet access |
+| NFR-1 | Local platform services work on the LAN during an internet outage. FR-2 publication requires the approved OpenRouter exception below. |
 | NFR-2 | A local detection appears on the player's own map within about one second |
 | NFR-3 | An aggregated target update reaches all connected clients within a few seconds |
 | NFR-4 | Every platform component is implemented by the team (constraints C-1 to C-8) |
-| NFR-5 | Clients and the central node run on Linux; client devices may be laptops |
+| NFR-5 | The entire demonstration platform builds and runs inside a Linux guest. The phone can supply webcam input and share its location with the operator's local Map window on request. Hardware acceptance records the guest, hypervisor and devices actually tested. |
 | NFR-6 | Losing the connection to the central node does not crash the client (P-4) |
 | NFR-7 | Implementation languages follow C-11: the VM and the Runtime in C++17, the compiler in Kotlin, the Window Manager, Broker, Target Service, and DBMS in Go or Rust |
 | NFR-8 | Every pull request is checked by CI: build, integration tests, Markdown lint |
@@ -175,29 +183,28 @@ Each requirement lists the components that implement it.
 permission to use OpenRouter for the vision demonstration. This approval is documented through
 the coordinator's account. The cloud call requires internet access. NFR-1 and C-8 continue to
 apply to the rest of the platform, including the local ArUco path. The 1-second local feedback
-goal must not assume cloud-model latency.
+goal has no agreed measurement interval for the cloud-dependent scenario. Timing acceptance
+for FR-2 remains open.
 [Decision in #104](https://github.com/itmo-mobile-app/tac-os/issues/104#issuecomment-7008487952).
 
 ## Out of scope
 
 - Own kernel, drivers, or TCP/IP stack.
-- Real phones and mobile operating systems; client devices are Linux machines.
+- Running the Tactical App on a phone or using the phone's compass.
 - Hit detection by the replica guns themselves; "tag" is a game rule on top of observations.
 - Accounts, authentication, and security of the local network.
-- Internet services, maps downloaded from the internet, and cloud storage remain outside the
-  offline platform. The demonstration uses the limited vision inference exception above.
+- Automatic retrieval from external map services and cloud storage. FR-23 accepts a
+  user-supplied image with permission to use it.
 
 ## Not decided yet
 
 These questions affect the requirements above and are tracked in
 `docs/ai-context/02-open-questions.md`:
 
-- which teams participate in a particular match; marker ID-to-team encoding is already fixed ("Application");
+- which teams participate in a particular match and the versioned data contract for FR-6;
 - the tag rule and what happens to a tagged player ("Application");
 - the client behavior when the central node is unavailable, FR-13 ("Application");
 - calibration of the initial probability and decay parameters after field testing ("Target Service");
 - whether the match history (who saw whom and when) must be kept after the match ("Application");
 - the number of teams in a match and whether every team runs its own central node ("Application");
-- the map coordinate system and the source of the map image ("Application");
-- ownership and consent of live vision frames, their timing relative to ArUco, and the evaluation
-  of an offline vision model ("AI target recognition").
+- ownership, consent and timing of live vision frames ("AI target recognition").

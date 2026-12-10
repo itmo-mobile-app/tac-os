@@ -165,7 +165,9 @@ is described in `docs/requirements.md`. #141 implements the still-image handoff 
 | `targetId` (the marker id), the angle and the distance of an `Observation` | `present`, `absent` or `uncertain`, with an optional image-region box |
 | Local processing without internet (NFR-1) | Cloud processing of a host-authorized still image for the demonstration |
 
-Rules:
+The following rules describe the earlier Sprint 5 behavior. In the December special
+sprint, FR-2 requires suppression of reports about other players when AI confirmation
+is missing. The existing configured Analyzer does not meet that acceptance criterion.
 
 1. The ArUco detection remains the only source of `targetId`, `relativeAngle` and `distance`.
    A model answer is never turned into a marker id, a distance or a coordinate without tests that
@@ -174,8 +176,8 @@ Rules:
 2. The AI result does not change this calculation, the `confidence` formula, the six `Observation`
    fields or the `DETECT` protocol. It must not use the `DETECT` channel; camera frames never
    travel over it (`spec/camera-detector-protocol.md`).
-3. If the AI recognition is unavailable (no internet, timeout, rate limit, invalid answer), Analyzer
-   keeps producing ArUco observations (NFR-1, NFR-6).
+3. The Sprint 5 implementation continues reporting when the AI provider is unavailable.
+   This fallback was superseded by FR-2.
 4. Target Service keeps the aggregation and Map keeps the display; Analyzer remains the owner of
    world coordinates.
 

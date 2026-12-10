@@ -143,6 +143,29 @@ Responsible for:
 - receiving local observations from Analyzer through IPC;
 - receiving aggregated target updates from the central system.
 
+In the Broker-connected view, the running Map client redraws markers as
+updates arrive. In the desktop view, the operator can display
+their own phone moving in one window. The user starts location sharing
+in the phone browser. On a desktop, the Map bytecode draws the settings gear
+and shows settings inside its existing WM window. Runtime delivers clicks,
+text and editing keys to Map. The guest launcher handles the local form,
+file selection and USB connection, and supplies the panel image and current
+view over the VM's private socket. Closing settings restores the map in the
+same window and display mode. The local profile stores the team color
+selected on first use. Mouse navigation changes only the visible area.
+The launcher supplies the visible bounds and scaled image rectangle to
+Map. Map projects the operator's position and displays the phone's
+accuracy area and optional compass. Neither sensor is shared with the
+central node. [Map client behavior](../../app/map/tc/CLIENT.md)
+
+Desktop network settings are optional and local to each profile. The launcher
+stores the Broker endpoint and whether to connect, and schedules retries.
+Map uses the existing Runtime TCP client to check message delivery through
+the Broker. Its health messages contain a sequence number only. Connection
+status appears in the footer and settings. The check is independent of
+the configured client's domain subscriptions.
+[Desktop connection contract](../../spec/map-rendering.md#desktop-broker-connection)
+
 ### Map prototype for Sprint 1
 
 The Map owner selected native rendering for #35. `app/map/` is a standalone Go prototype outside the
@@ -159,6 +182,25 @@ dimensions and latitude/longitude bounds. North is up and east is right. For the
 coordinates are interpolated linearly, rounded to integer pixels, with inside east/south boundary
 points placed in the last column/row. Outside targets are omitted. Geographic assumptions, formulas
 and the asset format are specified in `spec/map-rendering.md`.
+
+Under FR-23, each desktop starts its local WM and Map VM. The launcher
+loads the image and geographic bounds from the user's local profile or
+opens the bundled map on first use. The operator can select a local image
+and enter its bounds in the same window or pass them at launch. A profile
+stores its own PNG and bounds across restarts. The central node has no role
+in background selection or storage. WM draws the PNG through its regular
+image command. The client can also mark a manually entered position, a labelled
+test point, a GeoJS estimate for its public IPv4 address or a position
+explicitly shared from the operator's USB-connected Android phone. The
+phone browser supplies one reading or successive fixes over ADB reverse,
+depending on the chosen mode. The Map window identifies the source and
+shows the phone's reported accuracy in meters or the IP provider's
+radius in kilometers when available.
+The point is local to that window. In the desktop session, the operator can
+also open the phone camera as a tile over the map. The launcher manages
+the USB camera bridge and supplies the latest preview image through the
+existing local view channel. Map composes it with the background and its
+own position in one WM window. [Session setup](../testing/session-map.md)
 
 Probability affects marker opacity; it is not calculated by Map. `spec/data-model.md` is already
 approved by the Tactical Map and Analyzer owners and remains unchanged.
@@ -307,6 +349,12 @@ The Runtime maps the project threading API to Linux threading facilities.
 
 ## Window Manager
 
+An application that needs a local phone preview opens a normal WM window.
+Runtime can then display the operator-selected USB camera in that window.
+On SDL/X11 the WM supplies its native drawing surface, while Runtime owns
+the capture stream and returns a status to the application when the window
+closes or the source fails. [Local USB preview](../../spec/runtime-api.md#local-usb-preview-182)
+
 The Window Manager
 
 The Window Manager is a separate system component running on the client system.
@@ -324,9 +372,19 @@ The Window Manager is implemented in Go and runs as a separate Linux process. Ru
 
 SDL2 is the agreed windowing library for the Window Manager. X11 and Wayland are native Linux window-system options, while SDL2 provides a higher-level API that can use the available system backend. This avoids tying the Window Manager directly to a single window-system protocol and provides a common interface for window creation, display, closure, and native window events.
 
-The initial implementation supports one Tactical Map window with a fixed drawing area of 960 × 640 pixels, the title `Tactical Map`, and native window decorations with a close control. The Window Manager chooses the window position.
+The Window Manager supports one window per process. The logical drawing area defaults to 960 × 640 pixels.
+The desktop positions the resizable window and provides maximize and restore controls in its title bar.
+The SDL backend scales the complete logical frame to fit the available space, including the status line
+when the app requests one.
 
-The initial event support includes notification when the user requests that the window be closed through its native close control. Mouse and keyboard event forwarding, window resizing, multiple simultaneous windows, Activity lifecycle management, and WebView integration are outside the scope of the initial implementation.
+Runtime receives a notification when the user requests that the window be closed through its native close control.
+The Window Manager handles the fullscreen shortcuts locally. F11 toggles desktop fullscreen and Esc leaves it.
+Window size and mode changes preserve the application's drawing coordinates.
+An application may opt in to primary-button clicks, drags and wheel events
+in logical drawing coordinates. It handles the gestures and controls.
+During text editing, gestures are suppressed. General mouse and keyboard
+event forwarding, multiple simultaneous windows per process,
+Activity lifecycle management, and WebView integration are outside the scope of the initial implementation.
 
 The Runtime–Window Manager protocol is documented in `spec/window-manager.md`.
 
@@ -372,7 +430,12 @@ The exact WebView engine and bridge API are not fixed yet.
 
 ## Central node
 
-The central server runs on a separate Linux device in the same local network.
+The distributed deployment runs the central server on a separate Linux device in the same local network.
+
+For special-sprint acceptance, both the client and central-node processes must
+also run in a single Linux guest. The phone can supply webcam input and,
+on request, its own location for the local Map window. The physical
+guest peripherals require separate verification under #182.
 
 Its main components are:
 
@@ -388,14 +451,24 @@ Database
 
 The components are architecturally separate even if multiple components are owned by the same developer.
 
+The [Linux launcher](../testing/server-launch.md) starts DBMS, Broker and
+Target Service in that order. It waits for readiness and stops the remaining
+processes if a child exits. Only the Broker needs an address reachable from
+other computers. The launcher binds it to loopback by default and accepts
+an explicit local IPv4 address for a trusted LAN.
+
 ## Broker
 
 The Broker implements publish/subscribe message delivery.
 
-Initial logical topics:
+The initial application topics are
 
 - `observations`;
 - `targets.updated`.
+
+The desktop Map checks its optional connection on a temporary
+`health.map.<session>` topic. The Broker delivers those messages using the
+same rules as any other topic. See [Broker topics](../../spec/broker-protocol.md#topics).
 
 The Broker does not:
 

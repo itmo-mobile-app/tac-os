@@ -41,10 +41,9 @@ The Analyzer is responsible for producing local target observations.
 Its responsibilities include:
 
 - calling `camera.detectMarkers()` through Runtime for ArUco marker ids, angles, and distances;
-- supporting the required AI-based visual recognition demonstration through a reviewed vision API
-  (OpenRouter was suggested, but no integration contract is approved yet);
+- supporting the required AI-based visual recognition demonstration using the selected OpenRouter provider;
 - reading device position and orientation through Runtime;
-- determining team affiliation from marker ids;
+- applying the team classification requirement in FR-6 (the earlier implementation uses marker IDs);
 - deriving observation confidence; the policy is proposed in `spec/analyzer-observation.md` and not yet agreed;
 - calculating global coordinates from device position, heading, detection angle, and distance;
 - creating an `Observation`;
@@ -54,27 +53,24 @@ Camera capture and ArUco recognition are delegated to a private Go helper proces
 C++ Runtime Camera API. It is not a third application process and does not replace Analyzer.
 Its outputs are camera-relative; Analyzer calculates global coordinates and builds observations.
 The initial VM call is `camera.detectMarkers() -> String`, returning a JSON
-array of detections; a full typed `Detection[]` interface is deferred until
-the VM supports Float and collections. The private helper wire protocol is
+array of detections. The VM supports `Float`; a typed `Detection[]` interface
+still awaits a contract. The private helper wire protocol is
 specified in `spec/camera-detector-protocol.md` and is not accessible from
-`.tc` code. The Camera API implementation is still pending.
+`.tc` code. Runtime client tests use synthetic detector inputs.
 
 ### AI recognition requirement and existing marker detector
 
 As of the October 2026 instructor update, the final demonstration must include real
-AI-based recognition of players/targets from camera imagery. OpenRouter is a
-proposed external vision-model gateway, **not** an approved camera/Runtime contract.
+AI-based recognition of players/targets from camera imagery. OpenRouter is the
+selected provider under the NFR-1/C-8 exception recorded on 19 November 2026.
 The existing Go/OpenCV ArUco helper remains responsible for marker IDs, relative
 angles and distance; its `DETECT` IPC must not be repurposed to upload images.
 AI inference must not be presented as providing stable player IDs, calibrated
 distances or geolocation unless those capabilities are separately validated.
 
-The desired AI response fields, owning process, image transport, validation,
-privacy constraints and offline/error behavior need to be specified with the
-Runtime owner before code changes. A remote API requires internet access and
-a secret API key. The local ArUco path must continue to work without internet,
-but it does not alone satisfy the new demonstration requirement. See
-`docs/ai-context/02-open-questions.md` → "AI target recognition".
+The December sprint defines the publication and failure requirements in FR-2.
+Live frame ownership and the proposed Runtime interface still require review.
+See `docs/ai-context/02-open-questions.md` → "AI target recognition".
 
 The Analyzer should not contain shared target aggregation logic.
 

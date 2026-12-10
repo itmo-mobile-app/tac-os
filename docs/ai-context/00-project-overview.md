@@ -121,13 +121,12 @@ Runtime starts and manages this auxiliary process. It does not execute `.tc`
 application logic and is not a third Tactical App process.
 
 The agreed initial signature `camera.detectMarkers() -> String` returns a JSON
-array of `id`, `relativeAngle` and `distance` in a String until native `Float`
-and collections are supported.
+array of `id`, `relativeAngle` and `distance` in a String. The VM supports
+native `Float`; typed detection collections still await a contract.
 
-The instructor now requires AI-based visual recognition of players/targets in the
-final demonstration. OpenRouter was suggested as one possible vision provider,
-but the image/API interface and cloud-versus-offline requirement conflict are
-still unresolved. The existing ArUco helper and Runtime ABI remain unchanged. The private Unix-domain socket uses JSON Lines
+The coordinator approved OpenRouter for the demonstration under the NFR-1/C-8 exception.
+The December sprint acceptance criteria are recorded in `docs/requirements.md` (FR-2, FR-6).
+The private detector socket uses JSON Lines
 (`spec/camera-detector-protocol.md`). The Go helper and the C++ Runtime client
 are implemented; direct C++ tests cover the String API with synthetic detections,
 transport failures and cleanup (`docs/testing/camera-runtime.md`). This does not
@@ -142,7 +141,8 @@ Each process runs in its own VM instance.
 
 ## Central node
 
-The central part of the system runs on a separate Linux device in the same local network.
+The distributed deployment runs the central services on a separate Linux device
+in the same local network. Special-sprint acceptance requires a single Linux guest.
 
 It contains:
 

@@ -32,6 +32,30 @@ None of these static diagrams by itself proves that a complete Tactical App has
 been implemented. The production Go Map prototype is not the final `.tc`
 Map, and a camera fixture is not evidence of successful real AI recognition.
 
+Diagram 3 shows the distributed deployment. For #126 the same client and central-node
+process groups must also run inside one Linux guest. The phone acts as an external
+webcam in that demonstration. Physical checks are tracked in #182.
+
+Each client selects and stores its own [map image and geographic bounds](../../spec/map-rendering.md#local-map-background-186).
+Map uses these bounds to place points and asks the Window Manager to draw
+the PNG from local disk. The image and bounds stay on the client.
+
+The detail below the process groups shows the optional live view of the
+operator's phone. The phone browser sends updates over USB to the Map
+launcher in the guest. The launcher and its Map VM share a private Unix
+socket pair. The phone's position, accuracy and optional compass reading
+stay in the local Map window.
+The existing Map to Broker TCP connection also supports an optional
+[connectivity check](../../spec/map-rendering.md#desktop-broker-connection).
+The [Linux launcher](../testing/server-launch.md) supervises the three
+central processes on one computer.
+
+Diagram 4 shows a local preview available to bytecode applications. When the
+host selects a phone's USB Video Class device, `camera.preview()` displays it
+in the guest desktop and returns a status to the calling VM after the window
+closes or the source fails. The optional test pattern exercises the display
+path. [Runtime preview contract](../../spec/runtime-api.md#local-usb-preview-182)
+
 ## Local legend inside each SVG
 
 Each drawing now includes its **own** footer legend. The meaning of the same
@@ -46,7 +70,7 @@ To avoid mixing levels, follow these rules:
   logical interaction, *not guaranteed calls or TCP channels*.
 - **3 — Processes:** large frames are Linux hosts; dark-headed rectangles
   are OS processes; arrows labelled Unix/TCP are transport channels; the
-  database sheet is a stored artifact.
+  folded sheets represent the client's local map image and the database file.
 - **4 — Platform:** frames denote OS processes, purple blocks hold `.tc`
   application code, other boxes are VM/Runtime/WM components; the Linux
   bottom layer provides mechanisms. A border does not imply a new process.

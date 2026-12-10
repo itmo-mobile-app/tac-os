@@ -17,7 +17,7 @@ a box does not become an autonomous running process merely because it is drawn.
 | Term | Kind | Identity / lifetime | Meaning and ownership |
 | --- | --- | --- | --- |
 | Player | Physical person in a match | Physical continuity of a person; match membership may change | Wears a marker; is not the same thing as the Target data record |
-| Team | Social role / grouping | Match-scoped membership, not derived from a process | Marker ID encodes team by `id / 12`; match roster is not implemented |
+| Team | Social role / grouping | Match-scoped membership | Earlier clients infer a team from the marker ID. FR-6 requires a team color and allows an unknown team. |
 | Marker | Physical object attached to a player | Marker ID within configured ArUco dictionary; can be reassigned | Recognized by Marker Detector; **not** an immutable global person ID |
 | Client device | Physical computing device | Device identity/observerId is not yet specified; exists independently of the app | Camera, position, heading and Linux OS; user-facing client |
 | Camera frame | Captured measurement / image value | One exposure or supplied test image; transient | Visual evidence, not a target or an observation; may contain several people/markers |
@@ -56,10 +56,9 @@ without any change in the physical player's existence.
    deployment/runtime instance. In particular, Runtime is linked into each
    `tacvm` process and is **not** its own operating-system process.
 
-The specified observer ID allocation, persistent human-player identity,
-sensor calibration, AI model/output, and offline-service exception are still
-open questions. See `docs/ai-context/02-open-questions.md`; do not silently
-claim that `targetId` uniquely names a person across matches.
+Observer ID allocation and physical sensor calibration remain open. The coordinator
+approved the OpenRouter demonstration exception on 19 November 2026. See
+the [requirements](../requirements.md) and [open questions](../ai-context/02-open-questions.md).
 
 ## Correspondence with the real world
 

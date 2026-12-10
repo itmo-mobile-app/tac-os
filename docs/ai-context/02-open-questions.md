@@ -140,13 +140,16 @@ Additional message types are deferred until a concrete scenario requires them.
 The transport, wire protocol, and command set are defined in `spec/broker-protocol.md` (approved by the
 Broker and Target Service owner). Remaining open:
 
-- Reconnection behavior.
+- Reconnection and recovery of application subscriptions. The desktop
+  [Broker check](../../spec/map-rendering.md#desktop-broker-connection)
+  has independent automatic retries.
 - Whether message persistence is required.
 
-Initial logical topics are expected to include:
+The [Broker protocol](../../spec/broker-protocol.md#topics) defines the current topics:
 
 - `observations`;
-- `targets.updated`.
+- `targets.updated`;
+- `health.map.<session>` for desktop connectivity checks.
 
 ## Target Service
 
@@ -187,9 +190,14 @@ owner review in `spec/runtime-api.md`. Remaining open:
   coordinator run on approved images. Validate the updated sample set and bbox placement.
 - Define ownership, consent and temporal alignment if #142 needs live frames for both AI vision
   and ArUco detection. The existing `DETECT` protocol exchanges only marker detections.
-- Evaluate an offline AI model and define its accuracy, latency and resource limits if selected.
+
+OpenRouter is the selected provider for this sprint. The coordinator excluded YOLO in #170.
 
 ## Domain model
+
+- The six-field `Observation` in the current IPC and Broker contracts has no team field.
+  The representation of an unknown team under FR-6, compatibility with existing data
+  and owner review remain open in #150.
 
 - Exact observation identifier format.
 - Device/client identifier format.
@@ -214,6 +222,9 @@ owner review in `spec/runtime-api.md`. Remaining open:
 - Whether analysis continues while the Map Activity is active.
 - Behavior when the central server is unavailable.
 
+FR-23 defines a local background for each client. The operator selects an image
+and its bounds in Map. [Local background contract](../../spec/map-rendering.md#local-map-background-186)
+
 The Map prototype's north-up coordinate conversion and PNG/JSON asset format are defined in
 `spec/map-rendering.md` and `01-architecture.md` → "Map prototype for Sprint 1". The real playground
 image and its geographic calibration still need to be supplied for deployment. Drawing-field
@@ -229,12 +240,12 @@ This documents a limited prototype behavior, not a general application recovery 
 
 ## Deployment
 
-- Exact client Linux environment.
-- Exact server Linux environment.
-- Startup order of system components.
-- Process supervision.
-- Configuration format.
-- Port assignments.
+- The sprint demonstration requires a Linux guest for the client and server processes.
+  The hardware combination for acceptance, including the phone webcam and laptop-side
+  sources, requires a physical check under #182.
+- Startup, supervision and configuration for deployments outside the
+  [Linux demonstration launcher](../testing/server-launch.md), which
+  defaults to Broker TCP port 8080.
 - Packaging format for the application.
 - Whether a custom application bundle format is required.
 
