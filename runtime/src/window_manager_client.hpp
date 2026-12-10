@@ -14,7 +14,7 @@ public:
   using RuntimeError::RuntimeError;
 };
 
-// Existing commands: CREATE, SHOW, CLOSE, QUIT.
+// Commands with a standard acknowledgment, such as CREATE, SHOW or CLOSE.
 void send_window_manager_command(const std::string &socket_path,
                                  const std::string &command,
                                  const std::string &window_id = "",
@@ -22,9 +22,8 @@ void send_window_manager_command(const std::string &socket_path,
                                  std::int64_t width = 0,
                                  std::int64_t height = 0);
 
-// Drawing commands: BEGIN_FRAME, DRAW_IMAGE,
-// DRAW_CIRCLE, PRESENT.
-void send_window_manager_request(const std::string &socket_path,
-                                 const nlohmann::json &request);
+// Commands with additional request or response fields.
+nlohmann::json send_window_manager_request(const std::string &socket_path,
+                                           const nlohmann::json &request);
 
 } // namespace tacos::runtime::detail

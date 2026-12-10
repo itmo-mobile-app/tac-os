@@ -88,6 +88,15 @@ void arrays(Runtime& r) {
 }
 
 void objects(Runtime& r) {
+    const Value existing = r.call("json.hasKey", {S(R"({"\u006b":""})"), S("k")});
+    check(existing.kind == ValueKind::Int && existing.int_value == 1, "decoded existing key");
+    check(r.call("json.hasKey", {S(R"({"K":0})"), S("k")}).int_value == 0, "case-sensitive missing key");
+    check(r.call("json.hasKey", {S("{}"), S("mode")}).int_value == 0, "missing optional setting");
+    rejects(r, "json.hasKey", {S(R"({"k":1,"other":null})"), S("k")}, "field 'other'", "validates whole object");
+    rejects(r, "json.hasKey", {S(R"({"":1,"":2})"), S("")}, "duplicate key ''", "duplicate empty key");
+    rejects(r, "json.hasKey", {S("{"), S("mode")}, "malformed JSON", "invalid source");
+    rejects(r, "json.hasKey", {S("{}"), S(std::string(65537, 'k'))}, "exceeds 65536", "oversized key");
+
     const std::string target =
         "{\"targetId\":\"17\",\"latitude\":59.9505,\"longitude\":30.311,"
         "\"probability\":0.85,\"lastSeenAt\":1800000000100}";
@@ -276,7 +285,7 @@ int main() {
     Runtime runtime(sink);
     for (const auto& [name, arity] : std::vector<std::pair<std::string, int>>{
              {"json.arrayLength", 1}, {"json.arrayObject", 2}, {"json.getInt", 2},
-             {"json.getFloat", 2}, {"json.getString", 2}, {"json.quote", 1},
+             {"json.hasKey", 2}, {"json.getFloat", 2}, {"json.getString", 2}, {"json.quote", 1},
              {"text.concat", 2}, {"text.fromInt", 1}, {"text.fromFloat", 1},
              {"json.validateObservation", 2}, {"json.validateTarget", 1}}) {
         check(runtime.has_function(name, static_cast<std::uint8_t>(arity)), name + " registered");

@@ -147,6 +147,13 @@ coordinates and builds observations; no application business logic lives in the 
 
 ## Physical deployment
 
+For a local USB camera check, a `.tc` program can call `camera.preview()`.
+Runtime uses the host-selected V4L2 node and GStreamer display sink for the
+duration of the call. WM supplies the native surface of the application's
+existing window and owns its lifecycle. Only the completion status returns to bytecode.
+The optional multimedia dependency and test-pattern mode are described in the
+[Linux guest webcam runbook](../testing/linux-guest-webcam.md#open-the-preview-from-a-tac-os-application).
+
 VM and Runtime are separate architectural responsibilities, but they do not need to be separate operating-system processes.
 
 A practical implementation may use one executable:

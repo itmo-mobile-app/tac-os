@@ -32,5 +32,21 @@ enable_testing()
 add_subdirectory(runtime)
 add_subdirectory(vm)
 add_subdirectory(server/dbms)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Keep the three executables expected by start-server in the same build tree.
+    foreach(service IN ITEMS broker target-service)
+        file(GLOB_RECURSE service_sources CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/${service}/*.go")
+        add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/${service}"
+            COMMAND "${CMAKE_COMMAND}" -E env "GOWORK=off"
+                "${TACOS_GO_EXECUTABLE}" build -buildvcs=false -o "${CMAKE_BINARY_DIR}/${service}" .
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/${service}"
+            DEPENDS ${service_sources} "${CMAKE_SOURCE_DIR}/${service}/go.mod"
+            VERBATIM)
+    endforeach()
+    add_custom_target(tacos_server ALL
+        DEPENDS "${CMAKE_BINARY_DIR}/broker" "${CMAKE_BINARY_DIR}/target-service")
+    add_dependencies(tacos_server tacos_dbms_server)
+endif()
 add_subdirectory(app/map)
+add_subdirectory(app/diagnostics)
 add_subdirectory(tests)

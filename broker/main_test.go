@@ -9,6 +9,19 @@ import (
 	"time"
 )
 
+func TestExplicitListenHost(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "192.168.1.50", "169.254.1.2"} {
+		if err := validateHost(host); err != nil {
+			t.Errorf("valid host %q: %v", host, err)
+		}
+	}
+	for _, host := range []string{"", "0.0.0.0", "224.1.2.3", "255.255.255.255", "localhost", "::1", "127.0.0.1:8080"} {
+		if err := validateHost(host); err == nil {
+			t.Errorf("accepted invalid host %q", host)
+		}
+	}
+}
+
 func startTestBroker(t *testing.T) (string, *broker) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

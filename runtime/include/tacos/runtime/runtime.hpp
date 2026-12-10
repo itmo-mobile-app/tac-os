@@ -22,6 +22,7 @@ class DeviceState;
 struct CameraOptions {
     std::string helper_path = "marker-detect";
     std::string fake_mode;
+    std::string preview_source{};
 };
 
 struct DevicePosition {
@@ -111,6 +112,7 @@ public:
     std::string camera_detect_markers();
     void mark_wm_window_open();
     bool is_wm_window_open() const;
+    bool wm_close_received(int timeout_ms);
     void disconnect_wm_events();
 
     // IPC: Map
@@ -142,6 +144,8 @@ private:
     std::string wm_event_buffer_;
     bool wm_window_open_ = false;
     bool wm_close_pending_ = false;
+    bool wm_pointer_events_ = false;
+    bool wm_text_input_ = false;
 
     // -1 означает, что сокет ещё не открыт.
     int ipc_listen_fd_ = -1;
@@ -152,6 +156,7 @@ private:
     std::string ipc_message_;
     IpcReceiveMode ipc_receive_mode_ = IpcReceiveMode::Unset;
     IpcClock::time_point ipc_partial_deadline_{};
+    std::string preview_source_;
     std::unique_ptr<detail::CameraDetectorClient> camera_;
     std::unique_ptr<detail::BrokerClient> broker_;
     std::unique_ptr<detail::DeviceState> device_;

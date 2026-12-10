@@ -16,11 +16,13 @@ type Color struct {
 }
 
 type Request struct {
-	Command  string `json:"command"`
-	WindowID string `json:"window_id,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Width    int    `json:"width,omitempty"`
-	Height   int    `json:"height,omitempty"`
+	Command      string `json:"command"`
+	WindowID     string `json:"window_id,omitempty"`
+	PreviewLease int64  `json:"preview_lease,omitempty"`
+	Enabled      *bool  `json:"enabled,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Width        int    `json:"width,omitempty"`
+	Height       int    `json:"height,omitempty"`
 
 	ImagePath string `json:"image_path,omitempty"`
 	X         *int   `json:"x,omitempty"`
@@ -29,10 +31,18 @@ type Request struct {
 	Color     *Color `json:"color,omitempty"`
 }
 type Response struct {
-	OK       bool   `json:"ok"`
-	Message  string `json:"message,omitempty"`
-	Event    string `json:"event,omitempty"`
-	WindowID string `json:"window_id,omitempty"`
+	OK           bool   `json:"ok"`
+	Message      string `json:"message,omitempty"`
+	Event        string `json:"event,omitempty"`
+	Text         string `json:"text,omitempty"`
+	Key          string `json:"key,omitempty"`
+	X            *int   `json:"x,omitempty"`
+	Y            *int   `json:"y,omitempty"`
+	DX           *int   `json:"dx,omitempty"`
+	DY           *int   `json:"dy,omitempty"`
+	WindowID     string `json:"window_id,omitempty"`
+	X11Window    int64  `json:"x11_window,omitempty"`
+	PreviewLease int64  `json:"preview_lease,omitempty"`
 }
 
 func ReadRequest(r *bufio.Reader) (Request, error) {

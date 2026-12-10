@@ -93,6 +93,7 @@ def tc_string(text):
 # Malformed inputs: a RuntimeError ends tacvm with a nonzero status, the message names the
 # helper, and nothing is logged after the failing call (no fabricated defaults).
 RUNTIME_ERRORS = [
+    ("json.hasKey", '{"mode":"demo","invalid":null}', 'json.hasKey(p, "mode")', "field 'invalid'"),
     ("json.getInt", '{"id":17.0}', 'json.getInt(p, "id")', "not an integer"),
     ("json.getInt", '{"targetId":"1"}', 'json.getInt(p, "id")', "missing key 'id'"),
     ("json.getFloat", '{"latitude":"59"}', 'json.getFloat(p, "latitude")', "not a number"),

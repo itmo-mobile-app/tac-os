@@ -10,6 +10,7 @@ namespace tacos::runtime::detail {
 
 Value json_array_length(Runtime&, std::ostream&, const std::vector<Value>&);
 Value json_array_object(Runtime&, std::ostream&, const std::vector<Value>&);
+Value json_has_key(Runtime&, std::ostream&, const std::vector<Value>&);
 Value json_get_int(Runtime&, std::ostream&, const std::vector<Value>&);
 Value json_get_float(Runtime&, std::ostream&, const std::vector<Value>&);
 Value json_get_string(Runtime&, std::ostream&, const std::vector<Value>&);

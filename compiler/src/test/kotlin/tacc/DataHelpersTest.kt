@@ -133,12 +133,26 @@ class DataHelpersTest {
     fun configuredRuntimeCallsCompileWithExistingAbi() {
         val module = Module.read(compile(inMain("""
             const config: String = runtime.launchConfig();
+            const update: String = runtime.pollHostUpdate();
+            const sent: Int = runtime.sendHostAction("settings");
+            const queued: Int = runtime.sendHostActionWait("settings", 30);
+            const enabled: Int = window.enablePointerEvents();
+            const editing: Int = window.setTextInput(true);
             const status: Int = runtime.ipc_poll(25);
             if (status == 1) { runtime.log(runtime.ipc_message()); }
             runtime.log(config);
         """.trimIndent())))
         val calls = module.functions.flatMap { fn -> disassemble(module, fn.name) }
         assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.launchConfig, 0") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.pollHostUpdate, 0") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.sendHostAction, 1") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.sendHostActionWait, 2") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME window.enablePointerEvents, 0") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME window.setTextInput, 1") })
+        rejects(inMain("window.setTextInput(1);"),
+            "argument 1 of 'window.setTextInput' must be Bool, found Int")
+        rejects(inMain("runtime.sendHostAction(1);"),
+            "argument 1 of 'runtime.sendHostAction' must be String, found Int")
         assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.ipc_poll, 1") })
         assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.ipc_message, 0") })
         rejects(inMain("runtime.ipc_poll(1.0);"),
@@ -158,6 +172,7 @@ class DataHelpersTest {
 
     @Test
     fun wrongArgumentTypesAreRejected() {
+        rejects(inMain("let s = json.hasKey(\"{}\", 1);"), "argument 2 of 'json.hasKey' must be String, found Int")
         rejects(inMain("let s = json.arrayObject(\"[]\", 0.0);"), "argument 2 of 'json.arrayObject' must be Int, found Float")
         rejects(inMain("let s = json.getInt(\"{}\", 1);"), "argument 2 of 'json.getInt' must be String, found Int")
         rejects(inMain("let s = text.fromFloat(1);"), "argument 1 of 'text.fromFloat' must be Float, found Int")
@@ -167,6 +182,7 @@ class DataHelpersTest {
 
     @Test
     fun resultTypesAreStatic() {
+        rejects(inMain("let x: Int = json.hasKey(\"{}\", \"k\");"), "cannot initialize 'x' of type Int with a value of type Bool")
         rejects(inMain("let x: Int = json.getFloat(\"{}\", \"k\");"), "cannot initialize 'x' of type Int with a value of type Float")
         rejects(
             inMain("let x = json.getFloat(\"{}\", \"k\") + 1;"),

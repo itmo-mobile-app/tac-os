@@ -28,31 +28,34 @@ type drawnImage struct {
 type observedBackend struct {
 	backend.Backend
 	closeRequests <-chan os.Signal
+	created       int
 }
 
-func (b observedBackend) Create(cfg backend.WindowConfig) (backend.Window, error) {
+func (b *observedBackend) Create(cfg backend.WindowConfig) (backend.Window, error) {
 	w, err := b.Backend.Create(cfg)
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintln(os.Stdout, "window-created")
-	return &observedWindow{Window: w, DrawingWindow: w.(backend.DrawingWindow), closeRequests: b.closeRequests}, nil
+	b.created++
+	return &observedWindow{Window: w, DrawingWindow: w.(backend.DrawingWindow), observer: b}, nil
 }
 
 type observedWindow struct {
 	backend.Window
 	backend.DrawingWindow
-	closeRequests <-chan os.Signal
-	circles       []circle
-	images        []drawnImage
+	observer *observedBackend
+	circles  []circle
+	images   []drawnImage
 }
 
-func (w *observedWindow) PollEvents() ([]string, error) {
+func (w *observedWindow) PollEvents(opts backend.EventOptions) ([]backend.Event, error) {
 	select {
-	case <-w.closeRequests:
-		return []string{"window_close"}, nil
+	case <-w.observer.closeRequests:
+		// Startup lines can roll out of the bounded frame trace before close.
+		fmt.Fprintln(os.Stdout, "windows-created", w.observer.created)
+		return []backend.Event{{Name: "window_close"}}, nil
 	default:
-		return w.Window.PollEvents()
+		return w.Window.PollEvents(opts)
 	}
 }
 
@@ -113,7 +116,7 @@ func main() {
 		closeRequests := make(chan os.Signal, 1)
 		signal.Notify(closeRequests, syscall.SIGUSR1)
 		defer signal.Stop(closeRequests)
-		renderer = observedBackend{renderer, closeRequests}
+		renderer = &observedBackend{Backend: renderer, closeRequests: closeRequests}
 	}
 	wm := server.Server{SocketPath: *command, EventSocketPath: *events, Backend: renderer}
 	if err := wm.Run(ctx); err != nil {

@@ -20,6 +20,9 @@ object RuntimeFunctions {
             listOf(Type.STRING), null
         ),
         "runtime.launchConfig" to Signature(emptyList(), Type.STRING),
+        "runtime.pollHostUpdate" to Signature(emptyList(), Type.STRING),
+        "runtime.sendHostAction" to Signature(listOf(Type.STRING), Type.INT),
+        "runtime.sendHostActionWait" to Signature(listOf(Type.STRING, Type.INT), Type.INT),
         "runtime.ipc_listen" to Signature(
             emptyList(), Type.INT
         ),
@@ -64,12 +67,16 @@ object RuntimeFunctions {
         "window.present" to Signature(emptyList(), Type.INT),
         "window.show" to Signature(emptyList(), Type.INT),
         "window.pollEvent" to Signature(listOf(Type.INT), Type.STRING),
+        "window.enablePointerEvents" to Signature(emptyList(), Type.INT),
+        "window.setTextInput" to Signature(listOf(Type.BOOL), Type.INT),
         "window.close" to Signature(emptyList(), Type.INT),
         "camera.detectMarkers" to Signature(emptyList(), Type.STRING),
+        "camera.preview" to Signature(emptyList(), Type.INT),
         "vision.recognize" to Signature(emptyList(), Type.STRING),
         "vision.status" to Signature(listOf(Type.STRING), Type.STRING),
         "json.arrayLength" to Signature(listOf(Type.STRING), Type.INT),
         "json.arrayObject" to Signature(listOf(Type.STRING, Type.INT), Type.STRING),
+        "json.hasKey" to Signature(listOf(Type.STRING, Type.STRING), Type.BOOL),
         "json.getInt" to Signature(listOf(Type.STRING, Type.STRING), Type.INT),
         "json.getFloat" to Signature(listOf(Type.STRING, Type.STRING), Type.FLOAT),
         "json.getString" to Signature(listOf(Type.STRING, Type.STRING), Type.STRING),

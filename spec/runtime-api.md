@@ -51,6 +51,28 @@ by the VM host. It returns an empty String when the host supplies no app
 configuration. Each Runtime owns its own immutable launch settings during
 execution. See [the VM CLI contract](vm-execution.md#configured-cli-execution).
 
+`runtime.pollHostUpdate() -> String` checks for one update from the process
+that launched the VM. On Linux the launcher supplies one end of a connected
+`AF_UNIX` `SOCK_SEQPACKET` socket pair as the VM's standard input and keeps
+the other end open while the application polls. Each packet contains one UTF-8
+JSON text of 1 to 8192 bytes. A successful call returns its original bytes.
+An empty queue returns an empty string immediately. An invalid standard input,
+closed peer, empty, oversized or malformed packet, or read failure raises a
+Runtime error.
+
+`runtime.sendHostAction(action: String) -> Int` sends one packet to the launcher
+on the same socket. The packet is the UTF-8 action itself (1–8192 bytes,
+without ASCII control characters), with no JSON wrapper or trailing newline.
+The call returns `1` when the kernel accepts the whole packet and `0` when
+the send buffer is full. A bad argument, missing socket, disconnected peer
+or other send failure raises a Runtime error. The call never waits for a
+reply and the return value does not acknowledge execution by the launcher.
+
+`runtime.sendHostActionWait(action: String, timeoutMs: Int) -> Int` accepts
+the same payload and return values. On backpressure it waits for socket
+writability for up to `timeoutMs` milliseconds (0–1000) and retries the
+atomic write. A timeout returns `0` and the caller retains the complete action.
+
 ## Camera API contract
 
 The initial VM-facing call is:
@@ -119,6 +141,29 @@ one process are unsupported because the default socket pathname contains the
 Analyzer PID. No new `.tc` types, JSON parser or language support are added.
 Direct C++ contract tests and shared Go fixtures are documented in
 `docs/testing/camera-runtime.md`.
+
+### Local USB preview (#182)
+
+`camera.preview() -> Int` displays video in the application's existing WM window.
+The application calls `window.create` and `window.show` first. Runtime requests the
+window's X11 surface from WM and passes its handle directly to the GStreamer video sink.
+Runtime stops the sink and returns the matching surface lease before WM destroys
+a natively closed window.
+The call blocks until the source ends, WM closes the window or an error occurs.
+If no video buffer reaches the display sink for five seconds, Runtime returns
+`-1` and releases the camera. This includes a stalled producer whose V4L2 node
+remains open. A stationary scene continues to provide fresh buffers.
+It returns `0` on a user close or the end of the finite test pattern and `-1`
+on configuration, device, plugin or display errors. Runtime reports the cause
+on stderr. The host selects one source through the optional VM launch setting
+`cameraPreviewSource`. Its value is a V4L2 capture device path under
+`/dev/videoN` (including a symlink resolving to that path), or the literal
+`test-pattern` for 90 generated frames. Missing configuration is an error.
+WM and Runtime must share a local X11/XWayland display. Only a status reaches
+the caller. WM owns the window throughout and a consumed native close remains
+available to the next `window.pollEvent`. The application calls `window.close`
+after the preview. The
+[USB webcam runbook](../docs/testing/linux-guest-webcam.md) gives the build and run commands.
 
 ## Still-image vision API (#141, proposed for owner review)
 
@@ -340,6 +385,8 @@ The current implementation supports one window with the fixed ID `map`.
 | `window.drawCircle` | `x: Int, y: Int, radius: Int, r: Int, g: Int, b: Int, a: Int` | `Int` | `DRAW_CIRCLE` |
 | `window.present` | None | `Int` | `PRESENT` |
 | `window.show` | None | `Int` | `SHOW` |
+| `window.enablePointerEvents` | None | `Int` | `ENABLE_POINTER_EVENTS` |
+| `window.setTextInput` | `enabled: Bool` | `Int` | `SET_TEXT_INPUT` |
 | `window.pollEvent` | `timeoutMs: Int` | `String` | Reads the event socket |
 | `window.close` | None | `Int` | `CLOSE`, unless closure is already known |
 
@@ -353,6 +400,25 @@ Image paths are passed to WM unchanged and must be accessible to its process.
 
 `window.pollEvent(timeoutMs)` accepts a timeout in `0..1000` milliseconds.
 It returns `"window_close"` when the close event for `map` is received.
+After a successful `window.enablePointerEvents()` for the current window,
+a primary-button click within the drawing area returns a compact JSON string,
+for example `{"event":"pointer_click","x":0,"y":12}`. The coordinates are
+integer pixels in the logical dimensions supplied to `window.create`.
+Pointer events are off by default for every new window. Applications perform
+their own hit tests. WM ignores pointer input in letterbox margins or during video preview.
+When text input and video preview are both off, the same opt-in also enables
+vertical scrolling and primary-button dragging. Examples are
+`{"event":"pointer_wheel","x":0,"y":12,"dy":1}` and
+`{"event":"pointer_drag","x":14,"y":12,"dx":-5,"dy":0}`.
+Wheel steps are +1 up or -1 down. Drag deltas use logical pixels from the
+press or the last reported point, positive right and down. Movement beyond
+three logical pixels starts a drag and suppresses the release click.
+
+While `window.setTextInput(true)` is in effect, the same function also
+returns compact UTF-8 JSON such as `{"event":"text_input","text":"abc"}` or
+`{"event":"key_press","key":"enter"}`. Calling `window.setTextInput(false)`
+ends text editing. A new window starts with text input disabled. See the
+[WM input events](window-manager.md#4-window-events) for paste and key behavior.
 It returns `""` on timeout or when an unrelated event is consumed.
 A zero timeout checks available input without waiting. Incomplete event
 data is retained for the next call.
@@ -376,7 +442,9 @@ WM must already be running. Runtime does not start the WM process.
    before sending `CREATE`.
 2. The application prepares a frame with `beginFrame`, drawing calls and
    `present`, then calls `show`.
-3. On native user close, WM destroys the window and sends `window_close`.
+3. On native user close, WM sends `window_close`. For an active camera
+   preview it waits for the video sink to release the surface before
+   destroying the window. Other windows are destroyed immediately.
    Once Runtime consumes that event, `window.close` disconnects events
    without sending a duplicate `CLOSE`.
 4. Otherwise, `window.close` sends `CLOSE` and disconnects events.
@@ -482,6 +550,13 @@ Selection rationale and source examples are in
 | `text.fromInt(value: Int) -> String` | Base-10 i64 token without quotes, grouping or leading `+` |
 | `text.fromFloat(value: Float) -> String` | Locale-independent finite JSON number token |
 
+### Optional launch configuration fields
+
+`json.hasKey(source: String, key: String) -> Bool`
+validates the entire flat object with the same parser and size limit as the
+typed getters. It returns true when the decoded, case-sensitive key exists and
+false when it is missing. Malformed or unsupported JSON raises `RuntimeError`.
+
 ### Recoverable domain JSON validation (#127; approved and implemented)
 
 **Approved and implemented:** these two additional Runtime functions are implemented
@@ -530,8 +605,8 @@ validated Analyzer frames through the bounded IPC calls above.
   those flat objects. Empty arrays are valid. Nested objects/arrays, booleans
   and null are outside this increment. The entire source is validated on each
   read, including unrequested fields or elements. Object key order is irrelevant.
-- Keys are matched by decoded, case-sensitive content. Missing keys and wrong
-  field types are errors, never empty String, zero or absent-value sentinels.
+- Keys are matched by decoded, case-sensitive content. For typed getters,
+  missing keys and wrong field types are errors.
   These readers do not enforce domain field sets or ranges: `.tc` still owns
   schema/range validation according to `data-model.md` and `ipc.md`.
   The additional `json.validateObservation` and `json.validateTarget` calls

@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -44,7 +45,7 @@ void check_size(std::size_t size, const char* helper, const char* what) {
 json parse(const std::string& source, const char* helper) {
     check_size(source.size(), helper, "input");
     std::vector<std::set<std::string>> keys;
-    std::string duplicate;
+    std::optional<std::string> duplicate;
     const json::parser_callback_t callback =
         [&](int, json::parse_event_t event, json& parsed) {
             switch (event) {
@@ -56,7 +57,7 @@ json parse(const std::string& source, const char* helper) {
                 break;
             case json::parse_event_t::key:
                 if (!keys.back().insert(parsed.get<std::string>()).second &&
-                    duplicate.empty()) {
+                    !duplicate) {
                     duplicate = parsed.get<std::string>();
                 }
                 break;
@@ -71,8 +72,8 @@ json parse(const std::string& source, const char* helper) {
     } catch (const json::exception& error) {
         throw RuntimeError(std::string(helper) + ": malformed JSON: " + error.what());
     }
-    if (!duplicate.empty()) {
-        throw RuntimeError(std::string(helper) + ": duplicate key '" + duplicate + "'");
+    if (duplicate) {
+        throw RuntimeError(std::string(helper) + ": duplicate key '" + *duplicate + "'");
     }
     return document;
 }
@@ -204,6 +205,14 @@ Value json_array_object(Runtime&, std::ostream&, const std::vector<Value>& args)
                            " is outside [0, " + std::to_string(array.size()) + ")");
     }
     return checked_string_result(array[static_cast<std::size_t>(index)].dump(), helper);
+}
+
+Value json_has_key(Runtime&, std::ostream&, const std::vector<Value>& args) {
+    const char* helper = "json.hasKey";
+    const json object = parse_object(string_arg(args, 0, helper), helper);
+    const std::string& key = string_arg(args, 1, helper);
+    check_size(key.size(), helper, "key");
+    return Value::int_value_of(object.contains(key));
 }
 
 Value json_get_int(Runtime&, std::ostream&, const std::vector<Value>& args) {

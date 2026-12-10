@@ -1,0 +1,7 @@
+fun main() {
+    window.create("TAC OS phone preview", 640, 480);
+    window.show();
+    const status: Int = camera.preview();
+    window.close();
+    runtime.log(text.concat("camera.preview status ", text.fromInt(status)));
+}

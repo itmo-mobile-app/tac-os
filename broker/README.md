@@ -10,6 +10,11 @@ From the `broker/` directory:
 go run . 8080
 ```
 
+The original port-only command listens on all interfaces. To restrict
+the listener to a single local IPv4 address, use `go run . -host 127.0.0.1 8080`.
+The [central node launcher](../docs/testing/server-launch.md) uses this
+option and defaults to loopback.
+
 ## Test
 
 ```sh

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 type testWindow struct {
 	closeEvents chan struct{}
+	clicks      chan backend.Event
 	frames      int
 	images      int
 	circles     int
@@ -25,10 +27,12 @@ type testWindow struct {
 func (w *testWindow) Show() error  { return nil }
 func (w *testWindow) Close() error { return nil }
 
-func (w *testWindow) PollEvents() ([]string, error) {
+func (w *testWindow) PollEvents(_ backend.EventOptions) ([]backend.Event, error) {
 	select {
 	case <-w.closeEvents:
-		return []string{"window_close"}, nil
+		return []backend.Event{{Name: "window_close"}}, nil
+	case click := <-w.clicks:
+		return []backend.Event{click}, nil
 	default:
 		return nil, nil
 	}
@@ -57,6 +61,268 @@ func (w *testWindow) Present() error {
 var _ backend.DrawingWindow = (*testWindow)(nil)
 
 type testBackend struct{ window *testWindow }
+
+type previewTestWindow struct {
+	testWindow
+	id     int64
+	closed bool
+}
+
+func (w *previewTestWindow) X11WindowID() (int64, error) { return w.id, nil }
+func (w *previewTestWindow) Close() error                { w.closed = true; return nil }
+
+type previewTestResponse struct {
+	OK           bool   `json:"ok"`
+	Message      string `json:"message"`
+	X11Window    *int64 `json:"x11_window"`
+	PreviewLease *int64 `json:"preview_lease"`
+}
+
+func previewRequest(t *testing.T, s *Server, name, windowID string, lease int64) previewTestResponse {
+	t.Helper()
+	peer, client := net.Pipe()
+	defer client.Close()
+	if err := client.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	req := protocol.Request{Command: name, WindowID: windowID, PreviewLease: lease}
+	go func() { done <- s.handleRequest(peer, req, nil) }()
+	var resp previewTestResponse
+	line, err := bufio.NewReader(client).ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(line, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestPreviewSurface(t *testing.T) {
+	preview := &previewTestWindow{id: 0x640002}
+	for _, tc := range []struct {
+		name     string
+		window   backend.Window
+		windowID string
+		want     int64
+	}{
+		{"created", preview, "preview", preview.id},
+		{"default current window", preview, "", preview.id},
+		{"wrong window", preview, "other", 0},
+		{"before create", nil, "preview", 0},
+		{"backend without surface", &testWindow{}, "preview", 0},
+		{"invalid handle", &previewTestWindow{}, "preview", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := Server{window: tc.window, windowID: "preview"}
+			peer, owner := net.Pipe()
+			defer owner.Close()
+			defer peer.Close()
+			s.eventClients = map[net.Conn]struct{}{peer: {}}
+			resp := previewRequest(t, &s, "PREVIEW_SURFACE", tc.windowID, 0)
+			if tc.want == 0 {
+				if resp.OK || resp.X11Window != nil || resp.PreviewLease != nil || resp.Message == "" {
+					t.Fatalf("expected an error without a handle, got %+v", resp)
+				}
+			} else if !resp.OK || resp.X11Window == nil || *resp.X11Window != tc.want ||
+				resp.PreviewLease == nil || *resp.PreviewLease <= 0 {
+				t.Fatalf("expected handle %d, got %+v", tc.want, resp)
+			}
+		})
+	}
+}
+
+func TestPreviewCloseAndRelease(t *testing.T) {
+	requests := make(chan struct{}, 1)
+	w := &previewTestWindow{testWindow: testWindow{closeEvents: requests}, id: 1}
+	s := &Server{window: w, windowID: "map"}
+	if resp := previewRequest(t, s, "PREVIEW_SURFACE", "map", 0); resp.OK {
+		t.Fatal("surface acquired without an event subscription")
+	}
+	conn, owner := net.Pipe()
+	defer conn.Close()
+	defer owner.Close()
+	s.eventClients = map[net.Conn]struct{}{conn: {}}
+	first := previewRequest(t, s, "PREVIEW_SURFACE", "map", 0)
+	if !first.OK || first.PreviewLease == nil || *first.PreviewLease <= 0 {
+		t.Fatalf("first acquisition: %+v", first)
+	}
+	if resp := previewRequest(t, s, "RELEASE_PREVIEW", "map", *first.PreviewLease); !resp.OK || w.closed {
+		t.Fatalf("ordinary release: %+v, window closed: %v", resp, w.closed)
+	}
+	second := previewRequest(t, s, "PREVIEW_SURFACE", "map", 0)
+	if !second.OK || second.PreviewLease == nil || *second.PreviewLease <= 0 || *second.PreviewLease == *first.PreviewLease {
+		t.Fatalf("reacquisition must return a new lease: %+v", second)
+	}
+	for _, cmd := range []string{"CLOSE", "QUIT", "PREVIEW_SURFACE"} {
+		if resp := previewRequest(t, s, cmd, "map", 0); resp.OK || w.closed {
+			t.Fatalf("%s should leave an acquired surface in place", cmd)
+		}
+	}
+	var event protocol.Response
+	received := make(chan error, 1)
+	go func() {
+		line, err := bufio.NewReader(owner).ReadBytes('\n')
+		if err == nil {
+			err = json.Unmarshal(line, &event)
+		}
+		received <- err
+	}()
+	requests <- struct{}{}
+	if err := s.pollWindowEvents(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-received; err != nil || event.Event != "window_close" || event.WindowID != "map" || w.closed {
+		t.Fatalf("native close: %+v, error %v, window closed: %v", event, err, w.closed)
+	}
+	// A repeated native close cannot send a second event or destroy the surface.
+	requests <- struct{}{}
+	if err := s.pollWindowEvents(); err != nil || w.closed || len(s.eventClients) != 1 {
+		t.Fatalf("duplicate native close: error %v, window closed: %v", err, w.closed)
+	}
+	for _, wrong := range []int64{0, -1, *first.PreviewLease} {
+		resp := previewRequest(t, s, "RELEASE_PREVIEW", "map", wrong)
+		if resp.OK || resp.Message == "" || w.closed || s.previewOwner != conn || !s.previewClosePending {
+			t.Fatalf("invalid lease %d affected pending close: %+v", wrong, resp)
+		}
+	}
+	if resp := previewRequest(t, s, "RELEASE_PREVIEW", "map", *second.PreviewLease); !resp.OK || !w.closed || s.window != nil {
+		t.Fatalf("release did not finish the pending native close: %+v", resp)
+	}
+}
+
+func TestPreviewOwnerDisconnect(t *testing.T) {
+	w := &previewTestWindow{id: 1}
+	conn, owner := net.Pipe()
+	defer conn.Close()
+	defer owner.Close()
+	s := &Server{window: w, windowID: "map", eventClients: map[net.Conn]struct{}{conn: {}}}
+	if resp := previewRequest(t, s, "PREVIEW_SURFACE", "map", 0); !resp.OK {
+		t.Fatal(resp.Message)
+	}
+	done := make(chan struct{})
+	go func() { s.watchEventClient(conn); close(done) }()
+	_ = owner.Close()
+	<-done
+	if err := s.pollWindowEvents(); err != nil || !w.closed || s.window != nil {
+		t.Fatalf("owner disconnect did not release orphaned window: %v", err)
+	}
+}
+
+func TestPointerEventsReachOnlyTheOptedInSubscriber(t *testing.T) {
+	w := &testWindow{clicks: make(chan backend.Event, 1)}
+	s := &Server{window: w, windowID: "map", eventClients: make(map[net.Conn]struct{})}
+	if previewRequest(t, s, "ENABLE_POINTER_EVENTS", "map", 0).OK {
+		t.Fatal("enabled pointer events without a subscriber")
+	}
+	peer, owner := net.Pipe()
+	defer peer.Close()
+	defer owner.Close()
+	s.eventClients[peer] = struct{}{}
+	if previewRequest(t, s, "ENABLE_POINTER_EVENTS", "other", 0).OK {
+		t.Fatal("enabled pointer events for a different window")
+	}
+	if resp := previewRequest(t, s, "ENABLE_POINTER_EVENTS", "map", 0); !resp.OK {
+		t.Fatal(resp.Message)
+	}
+
+	observerPeer, observer := net.Pipe()
+	defer observerPeer.Close()
+	defer observer.Close()
+	s.eventClients[observerPeer] = struct{}{}
+	decoder := json.NewDecoder(owner)
+	for _, input := range []backend.Event{
+		{Name: "pointer_click"},
+		{Name: "pointer_wheel", X: 3, DY: -1},
+		{Name: "pointer_drag", Y: 12, DX: -2},
+		{Name: "pointer_drag", X: 17, DY: -5},
+	} {
+		w.clicks <- input
+		polled := make(chan error, 1)
+		go func() { polled <- s.pollWindowEvents() }()
+		_ = owner.SetReadDeadline(time.Now().Add(time.Second))
+		var event protocol.Response
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-polled; err != nil {
+			t.Fatal(err)
+		}
+		if !event.OK || event.Event != input.Name || event.WindowID != "map" ||
+			event.X == nil || *event.X != input.X || event.Y == nil || *event.Y != input.Y ||
+			(event.DX != nil) != (input.Name == "pointer_drag") || (event.DX != nil && *event.DX != input.DX) ||
+			(event.DY != nil) != (input.Name != "pointer_click") || (event.DY != nil && *event.DY != input.DY) {
+			t.Fatalf("unexpected pointer event for %+v: %+v", input, event)
+		}
+	}
+	// A write to the passive pipe would have timed out and removed it.
+	if _, ok := s.eventClients[observerPeer]; !ok {
+		t.Fatal("delivered a pointer event to a close-only subscriber")
+	}
+	for _, ownerField := range []*net.Conn{&s.textOwner, &s.previewOwner} {
+		*ownerField = peer
+		for _, name := range []string{"pointer_wheel", "pointer_drag"} {
+			w.clicks <- backend.Event{Name: name, DY: 1}
+			if err := s.pollWindowEvents(); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := s.eventClients[peer]; !ok {
+				t.Fatalf("delivered %s during editing or preview", name)
+			}
+		}
+		*ownerField = nil
+	}
+	if err := s.closeWindow(); err != nil || s.pointerOwner != nil {
+		t.Fatalf("pointer subscription survived window closure: %v", err)
+	}
+}
+
+func TestSocketPathOwnership(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events")
+	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	s := Server{SocketPath: filepath.Join(dir, "commands"), EventSocketPath: path, Backend: &testBackend{}}
+	if err := s.Run(ctx); err == nil {
+		t.Fatal("accepted an existing file as an event socket")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "keep" {
+		t.Fatal("existing file changed")
+	}
+	if _, err := os.Stat(s.SocketPath); !os.IsNotExist(err) {
+		t.Fatal("command socket left after failed startup")
+	}
+	s.EventSocketPath = s.SocketPath
+	if err := s.Run(ctx); err == nil {
+		t.Fatal("used the same socket for commands and events")
+	}
+	live, err := listenSocket(s.SocketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	if _, err := listenSocket(s.SocketPath); err == nil {
+		t.Fatal("replaced the original listener")
+	}
+	dialSocket(t, s.SocketPath)
+	// Simulate a listener that exited without taking its filesystem entry with it.
+	live.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := listenSocket(s.SocketPath)
+	if err != nil {
+		t.Fatalf("reopen stale socket: %v", err)
+	}
+	recovered.Close()
+}
 
 func (b *testBackend) Create(_ backend.WindowConfig) (backend.Window, error) {
 	return b.window, nil

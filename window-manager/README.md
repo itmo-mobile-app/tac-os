@@ -60,13 +60,25 @@ Run with:
 
 The SDL implementation is behind a build tag so headless tests do not require system SDL packages.
 
+The native title bar provides the desktop's maximize and restore controls.
+Maximizing fills the work area and keeps the title bar visible. **F11** toggles
+fullscreen with the title bar hidden. **Esc** leaves fullscreen outside text
+input mode. An application editing a field receives Esc as an editing key. The
+entire drawing area scales to fit. The shortcuts also work during native
+video preview. To check window sizing, keyboard shortcuts, displayed pixels
+and native close on an isolated X11 desktop, run these commands from
+`window-manager/`.
+
+```sh
+sudo apt-get install xvfb xauth jwm x11-utils libxtst6 python3-pil
+/usr/bin/python3 backend/sdl/fullscreen_x11_test.py ./wm-server-sdl
+```
+
 The shared [`Go` CI workflow](../.github/workflows/go.yml) runs
 `go vet` and race-enabled headless Go tests for this module on every PR.
 Existing WM files are not yet subject to a required `gofmt` gate; the
 CI consolidation does not introduce a new formatting requirement for WM.
-The same Window Manager job also builds both command-line programs and
-installs `libsdl2-dev` to verify the graphical backend with `-tags sdl`.
-A successful build does not replace manual graphical testing on Linux.
+The same job builds the server and client and runs the SDL fullscreen check on Xvfb.
 
 ## Wire protocol (newline-delimited JSON)
 
@@ -90,3 +102,7 @@ Commands:
 - `QUIT`: stop the WM process.
 
 The socket path defaults to `/tmp/tacos-wm.sock`. The socket is local and restricted to its owning user (0600). The protocol is defined in `spec/window-manager.md`.
+
+For two WM processes in one guest, give each its own command and event paths with
+`-socket PATH -events PATH`, and use that pair in the corresponding VM configuration.
+The default event socket is `/tmp/tacos-wm-events.sock`.

@@ -238,6 +238,18 @@ PUSH_CONST   0
 RET
 ```
 
+`runtime.pollHostUpdate() -> String` takes no arguments. A local application
+can compare its result to `""` before decoding an update with the JSON helpers.
+The reverse direction uses `runtime.sendHostAction(action: String) -> Int`
+or `runtime.sendHostActionWait(action: String, timeoutMs: Int) -> Int`.
+An application can opt in to logical pointer coordinates with
+`window.enablePointerEvents() -> Int`, then read clicks using
+`window.pollEvent(timeoutMs: Int) -> String`.
+`window.setTextInput(enabled: Bool) -> Int` enables or disables committed
+UTF-8 text and editing keys on the same event stream.
+The [Runtime contract](runtime-api.md#application-launch-configuration-149)
+defines the packet and error behavior.
+
 ## Float extension (proposed in #106)
 
 This is a **contract proposal**, not an implemented feature. Compiler #107 and
@@ -301,6 +313,10 @@ error behavior and limits are documented in
 [`runtime-api.md`](runtime-api.md#minimal-string-data-helpers-127-approved).
 The acceptance record is in
 [`data-contract-review.md`](../docs/data-contract-review.md).
+
+Applications can test for an optional field in a flat launch configuration
+with `json.hasKey(source: String, key: String) -> Bool`. The result uses the
+existing boolean representation and can be used directly in an `if` condition.
 
 Use existing scalar locals and function parameters for domain fields, and
 immutable UTF-8 `String` values for JSON. A detection array is a JSON String,
