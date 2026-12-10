@@ -77,20 +77,31 @@ def exercise(root, x11, xtst, display):
         return tuple(int(re.search(rf"{field}:\s+(-?\d+)", info)[1]) for field in
                      ["Absolute upper-left X", "Absolute upper-left Y", "Width", "Height"])
 
+    check_gestures = False
+
+    def sync_pointer():
+        x11.XSync(display, 0)
+        if check_gestures:
+            # XSync only drains the X server. Reasserting the existing subscription
+            # also polls SDL before the next synthetic warp or button press.
+            command("ENABLE_POINTER_EVENTS")
+
     def click(x, y, button=1):
         assert xtst.XTestFakeMotionEvent(display, -1, x, y, 0)
+        sync_pointer()
         for pressed in (1, 0):
             assert xtst.XTestFakeButtonEvent(display, button, pressed, 0)
-        x11.XSync(display, 0)
+        sync_pointer()
 
     def drag(x, y, end_x, end_y):
         assert xtst.XTestFakeMotionEvent(display, -1, x, y, 0)
+        sync_pointer()
         assert xtst.XTestFakeButtonEvent(display, 1, 1, 0)
         for i in range(1, 13):
             assert xtst.XTestFakeMotionEvent(
                 display, -1, x + (end_x - x) * i // 12, y + (end_y - y) * i // 12, 0)
         assert xtst.XTestFakeButtonEvent(display, 1, 0, 0)
-        x11.XSync(display, 0)
+        sync_pointer()
 
     def click_title_bar_square():
         x, y, width, _ = window_rect()
@@ -261,10 +272,12 @@ def exercise(root, x11, xtst, display):
         view_w = min(width, height * 960 // 668)
         view_h = min(height, width * 668 // 960)
         left, top = (width - view_w) // 2, (height - view_h) // 2
+        check_gestures = True
         if left or top:
             click(0, 0)  # Letterbox.
             click(0, 0, 4)
             drag(0, 0, width // 2, height // 2)
+            assert not select.select([events], [], [], 0)[0], "pointer event from a letterbox gesture"
         for px, py in ((0, 0), (view_w * 2 // 3, view_h - 1)):
             click(left + px, top + py)
             event = json.loads(messages.readline())
