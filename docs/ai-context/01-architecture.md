@@ -527,3 +527,21 @@ Map
 - Keep DBMS logic independent from target-domain business logic.
 - Keep Broker logic independent from message payload semantics.
 - Document public interfaces before dependent components diverge.
+
+## Optional automatic desktop background (#192)
+
+`start-map --auto-background` opts the local desktop launcher into Yandex Static
+API v1. A single daemon worker fetches and prepares a PNG after a fresh phone
+`fix` exits the saved full-image bounds. It uses WGS84 ellipsoidal Mercator
+(EPSG:3395), retains approximate local ground coverage in metres and rectifies
+the raster for the existing linear-latitude `.tc` projection. UI/VM execution
+continues during requests. The main host loop accepts only a still-relevant
+result and calls the existing `LocalBackground.apply` path; manual changes or
+obsolete phone fixes supersede pending results. Settings editing defers applying
+results. Failures retain the profile and suppress attempts for at least 60 seconds.
+
+The central Broker/Target Service has no role in this optional download. The
+existing host view, Runtime/WM APIs and local save format are unchanged. Without
+the flag no provider worker is created. Terms/layout and the live phone/API
+check remain explicit acceptance questions; see `02-open-questions.md` and
+`../testing/auto-background.md`.

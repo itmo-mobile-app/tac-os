@@ -87,6 +87,35 @@ func TestSessionBackgroundTwoClients(t *testing.T) {
 			}
 		}
 	})
+	t.Run("automatic background after an outside live fix", func(t *testing.T) {
+		profile := t.TempDir()
+		w := openSessionWindow(t, "Session map", nil, nil, func(base string) *exec.Cmd {
+			cmd := exec.Command(python, "-B", filepath.Join(root, "tests/map-wm/auto_background_launcher.py"),
+				profile, vm, program, base)
+			cmd.Env = append(os.Environ(), "DISPLAY=offline-background-test")
+			return cmd
+		})
+		waitMapBroker(t, "downloaded background and own position in the existing WM window", func() bool {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.visible && !w.closed &&
+				w.front.RGBAAt(500, 400) == (color.RGBA{R: 80, G: 120, B: 200, A: 255}) &&
+				w.front.RGBAAt(500, 639) == (color.RGBA{R: 12, G: 220, B: 34, A: 255}) &&
+				w.front.RGBAAt(480, 320) == (color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		})
+		data, err := os.ReadFile(filepath.Join(profile, "local-settings/settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved struct {
+			LatitudeMin float64 `json:"latMin"`
+			LatitudeMax float64 `json:"latMax"`
+		}
+		if err := json.Unmarshal(data, &saved); err != nil ||
+			!(saved.LatitudeMin > 59.951 && saved.LatitudeMin < 60.02 && saved.LatitudeMax > 60.02) {
+			t.Fatalf("new outside-phone bounds were not saved: %s (%v)", data, err)
+		}
+	})
 	for _, view := range []struct {
 		team   string
 		args   []string

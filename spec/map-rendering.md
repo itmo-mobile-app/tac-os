@@ -48,6 +48,65 @@ Outside targets are omitted. Inside coordinates are rounded to integer pixels; e
 edges use width-1/height-1. Marker circles are clipped. Invalid bounds, coordinates or probability
 are errors. Rotated imagery, large regions and antimeridian crossing are outside the prototype.
 
+## Optional automatic background (#192, FR-24)
+
+`./start-map --auto-background` explicitly enables provider access in the desktop
+session. It may be combined with `--live-phone-position` at launch or with the
+existing phone connect action later. It is not supported by `--no-settings`.
+Without this flag the behavior of local files/default profiles is unchanged.
+The flag is not persisted; the saved resulting PNG/bounds are still local.
+
+Only a live phone packet with `status: "fix"` can trigger a request, and only
+outside the inclusive **saved image** bounds. Zooming/panning out of the visible
+viewport alone does not trigger a download. Waiting, stale, unavailable, manual,
+test and one-shot phone positions do not trigger it. The launcher retains one
+in-flight request. It applies the result only when the original background has
+not been manually replaced and the latest live fix still lies outside that old
+background and inside the new bounds. Editing settings defers the update.
+
+The worker uses HTTPS `https://static-maps.yandex.ru/v1` with `maptype=map`,
+`lang=ru_RU`, `size=650,450`, integer `z` in 0..21 and `ll=longitude,latitude`.
+`YANDEX_STATIC_API_KEY` supplies the required key; it is not placed in VM config,
+profiles or logs. Error diagnostics omit URLs and raw provider exceptions.
+The response must be a complete, single-frame PNG of exactly the requested size,
+at most 3 MiB. Socket operations have an 8-second timeout; incremental body reads
+also enforce an elapsed-time bound. No external API is invoked by unit/E2E tests.
+[Static API parameters](https://yandex.ru/maps-api/docs/static-api/request.html)
+
+Geometry uses WGS84 ellipsoidal Mercator EPSG:3395, not spherical EPSG:3857:
+`x = a * longitudeRadians` and
+`y = a * (atanh(sin(latitude)) - e * atanh(e * sin(latitude)))`, with
+`a=6378137` metres and `e²=0.0066943799901413165`.
+The local scale is `sqrt(1-e²*sin(latitude)²)/cos(latitude)`. Original projected
+width/height divided by their central scale approximate the original ground
+coverage. Multiplying by the new scale preserves that small-area footprint at
+the phone's latitude. The highest zoom fitting it above a reserved 30-pixel
+bottom notice band is used, at resolution `2*pi*a/(256*2^z)` projected metres per
+pixel. The API center is biased south by half that band's height, so the final
+geographic crop is centered on the phone. Output bounds come from the inverse
+EPSG:3395 transform. Latitude beyond ±85 degrees and antimeridian-crossing
+footprints are rejected rather than silently wrapped or clamped.
+[Ellipsoidal Mercator equations](https://proj.org/en/stable/operations/projections/merc.html)
+
+The cropped raster is rectified into the existing 960x640 linear-latitude view
+in 64 horizontal bands. The complete response notice strip is retained and
+visibly composited at the bottom, not discarded with the geographic crop.
+The existing `.tc` coordinate formulas, host view fields and WM commands remain
+unchanged. This is a local small-area approximation, not a global map renderer.
+Provider storage, transformations and notice placement still require review
+under the [provider terms](https://yandex.ru/legal/maps_api/ru/); retaining notices
+does not itself establish compliance. The 30-pixel notice assumption requires a
+permitted live response check; user-authorized cropping must not delete credits.
+
+The host saves a successful result using the existing `LocalBackground.apply`
+transaction, keeping the previous frame/profile on failure. A manually selected
+background supersedes a pending automatic result. Network, image, geometry and
+save failures delay attempts by at least 60 seconds from failure handling,
+measured with a monotonic clock. The worker never writes the profile, and late
+results after window close are discarded. No API/Broker retry loop runs on the
+VM/UI thread. This says nothing about a permitted offline cache beyond FR-23;
+provider retention rights remain an open question.
+
 ## Local map background (#186)
 
 Each desktop selects and stores its own map image and geographic bounds.

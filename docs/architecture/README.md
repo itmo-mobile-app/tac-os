@@ -115,3 +115,11 @@ Check linked code/tests and GitHub issues before claiming a component is done.
 These are hand-maintained SVG files. Text inside diagrams remains in Russian
 because the root README embeds them. For a new model element, explain its
 kind, lifetime and relationship to reality before drawing an arrow.
+
+## Optional background retrieval (#192)
+
+The process view includes an explicit optional HTTPS channel to Yandex Static
+API v1. Its download worker is a thread inside the existing local Map launcher,
+not another Tactical App process or a central-node service. It writes the same
+client-local PNG/bounds files already consumed by WM. The annotation is enabled
+only by `--auto-background`; normal background selection remains offline.

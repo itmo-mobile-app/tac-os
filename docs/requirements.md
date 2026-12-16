@@ -164,12 +164,13 @@ acceptance criteria. The new requirements below are pending system acceptance in
 | ID | Requirement | Components |
 | --- | --- | --- |
 | FR-23 | Each client lets its user select a licensed or user-owned image and geographic bounds at launch or in Map settings. The client stores and restores this pair locally. It works offline and keeps the image and bounds on that client. | Map, Window Manager |
+| FR-24 | With explicit `--auto-background`, a desktop Map obtains a Yandex Static API v1 map when a fresh live phone fix leaves the saved geographic bounds, preserving its local coverage in metres and saving the new PNG/bounds in that profile. Downloads run off the UI loop. Failure keeps the prior background and delays retries by at least 60 seconds. Without the flag, background handling stays local/offline. Provider terms remain an open acceptance question. | Map launcher, Window Manager |
 
 ## Non-functional requirements
 
 | ID | Requirement |
 | --- | --- |
-| NFR-1 | Local platform services work on the LAN during an internet outage. FR-2 publication requires the approved OpenRouter exception below. |
+| NFR-1 | Local platform services work on the LAN during an internet outage. FR-2 publication requires the approved OpenRouter exception below; optional FR-24 background refresh also requires internet. |
 | NFR-2 | A local detection appears on the player's own map within about one second |
 | NFR-3 | An aggregated target update reaches all connected clients within a few seconds |
 | NFR-4 | Every platform component is implemented by the team (constraints C-1 to C-8) |
@@ -193,8 +194,9 @@ for FR-2 remains open.
   camera heading to the laptop.
 - Hit detection by the replica guns themselves; "tag" is a game rule on top of observations.
 - Accounts, authentication, and security of the local network.
-- Automatic retrieval from external map services and cloud storage. FR-23 accepts a
-  user-supplied image with permission to use it.
+- Mandatory map services, general online tile browsing and cloud storage. FR-23 accepts a
+  permitted local image; the explicit FR-24 Yandex Static API mode is the limited optional
+  exception for automatic backgrounds, with provider terms tracked as an open question.
 
 ## Not decided yet
 

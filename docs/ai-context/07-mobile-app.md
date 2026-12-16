@@ -294,3 +294,18 @@ launch configuration and the initial two-client scenario; it does not duplicate
 those platform changes. `CLIENT.md` documents the app configuration, limits,
 required `map_tc_client_e2e` plus system E2E and real Linux SDL2/X11 evidence.
 The shared wire formats and Runtime/WM APIs are unchanged by #143.
+
+## Following a live phone beyond the local background (#192)
+
+The optional `--auto-background` desktop flag follows fresh phone fixes outside
+the current saved bounds. `app/map/auto_background.py` calculates a bounded
+Static API v1 request, validates its PNG and prepares the same approximate local
+metre footprint around the fix. Downloads/rectification run in one worker; the
+host loop saves via `LocalBackground.apply`, resets only the local viewport and
+redraws the existing `.tc` window. Provider failure, malformed images or profile
+write failure keep the old state and start a monotonic 60-second retry delay.
+Stale/absent fixes and no-flag launches never start a request. A manual selection
+or newer incompatible fix discards old responses. Retained provider notices,
+key handling and open terms are documented in `spec/map-rendering.md` and
+`docs/testing/auto-background.md`. Live hardware/provider acceptance is separate
+from the offline synthetic E2E.

@@ -285,3 +285,16 @@ sanitizer build of the C++ code in CI) are described in
 - CODEOWNERS rules.
 - Branch protection rules.
 - CI requirements for `main`.
+
+## Optional Yandex Static API backgrounds (#192)
+
+FR-24 is an explicit opt-in exception to local-only background handling. The
+operator supplies `YANDEX_STATIC_API_KEY`; no live API request or hardware
+phone test is claimed by the deterministic tests. Before deployment, resolve
+Static API entitlement, quotas, local storage/reuse, image cropping/rectification
+and notice placement under the current provider terms. The geographic crop
+retains the response's bottom notice strip in the output; that is not a claim
+that modified layout or all overlays satisfy the provider's rules. Do not remove
+logos/copyright or commit API keys, real phone coordinates or provider images as
+fixtures. Confirm the assumed notice layout with a permitted real response.
+[Yandex terms](https://yandex.ru/legal/maps_api/ru/)

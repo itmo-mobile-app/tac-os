@@ -173,6 +173,9 @@ def main():
                         help="override this profile's team color for one launch")
     parser.add_argument("--no-settings", action="store_true",
                         help="run the session without the in-window settings menu")
+    parser.add_argument("--auto-background", action="store_true",
+                        help="opt in to Yandex Static API background refresh for live phone fixes; "
+                             "requires YANDEX_STATIC_API_KEY")
     position = parser.add_mutually_exclusive_group()
     position.add_argument("--manual-position", nargs=2, type=float, metavar=("LAT", "LON"),
                           help="show your manually entered position in this window")
@@ -200,6 +203,8 @@ def main():
                         help="optional: -- tacvm map.bc [--config host.json]")
     args = parser.parse_args()
     desktop = not args.no_settings and bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if args.auto_background and not desktop:
+        parser.error("--auto-background needs the desktop settings window")
     if (args.image is None) != (args.bounds is None):
         parser.error("--image and --bounds must be supplied together")
     if args.observer_id is not None and not desktop:
@@ -304,7 +309,8 @@ def main():
             vm = [*command[:2], "--config", f"/proc/self/fd/{source.fileno()}"]
             if desktop:
                 parser.exit(run_desktop_map(vm, source.fileno(), background, position, args.live_phone_position,
-                                            config.get("cameraPreviewSource"), team=team, analyzer=analyzer))
+                                            config.get("cameraPreviewSource"), team=team, analyzer=analyzer,
+                                            auto_background=args.auto_background))
             if args.live_phone_position:
                 parser.exit(run_live_map(vm, source.fileno()))
             os.set_inheritable(source.fileno(), True)

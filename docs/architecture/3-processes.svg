@@ -5,7 +5,7 @@
   Keep this diagram on its own level (see docs/architecture/README.md) and keep labels in Russian:
   the diagrams are embedded in the Russian README.md.
 -->
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="868" font-family="IBM Plex Sans, Helvetica, Arial, sans-serif" color="#1f1c26" viewBox="0 0 1000 868" role="img" aria-label="Каждый клиент TAC-OS хранит свой фон и границы карты. Window Manager читает PNG с диска клиента. Analyzer запускает helper openrouter-vision для ИИ-распознавания снимка. Браузер S23 передаёт собственную позицию по USB в локальное окно Map. На центральном узле работают Broker, Target Service и СУБД.">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="984" font-family="IBM Plex Sans, Helvetica, Arial, sans-serif" color="#1f1c26" viewBox="0 0 1000 984" role="img" aria-label="Каждый клиент TAC-OS хранит свой фон и границы карты. Window Manager читает PNG с диска клиента. Analyzer запускает helper openrouter-vision для ИИ-распознавания снимка. Браузер S23 передаёт собственную позицию по USB в локальное окно Map. На центральном узле работают Broker, Target Service и СУБД. С --auto-background поток launcher получает PNG от Яндекс Static API по HTTPS и сохраняет локальный профиль.">
   <defs>
     <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
   </defs>
@@ -27,7 +27,7 @@
 .edge.ret { stroke-dasharray: 6 4; }
 .actor { fill: #f7f6fa; stroke: #625d70; stroke-width: 1.5; }
 </style>
-<rect width="1000" height="868" fill="#ffffff"/>
+<rect width="1000" height="984" fill="#ffffff"/>
   <rect class="zone" x="16" y="20" width="600" height="600" rx="12"/>
   <text class="t-zone" x="36" y="48">УСТРОЙСТВО ИГРОКА · LINUX</text>
   <rect class="zone" x="656" y="20" width="328" height="600" rx="12"/>
@@ -117,7 +117,23 @@
   <text class="t-sub" x="776" y="718">Обновляет своё окно</text>
 
   <!-- Local semantic legend (#123): viewpoint-specific, not a new system component. -->
-  <g transform="translate(0 124)">
+  <!-- Optional network exception: a worker thread in the existing launcher, not a new app process. -->
+  <text class="t-zone" x="36" y="768">АВТОМАТИЧЕСКИЙ ФОН · ТОЛЬКО ПО ЯВНОМУ ФЛАГУ</text>
+  <rect class="actor" x="40" y="784" width="230" height="60" rx="6"/>
+  <text class="t-name" x="54" y="809">Яндекс Static API v1</text>
+  <text class="t-sub" x="54" y="830">Внешний сервис, API-ключ</text>
+  <path class="edge" d="M274 814 H376" marker-start="url(#a1)" marker-end="url(#a1)"/>
+  <text class="t-arrow" x="325" y="801" text-anchor="middle">HTTPS</text>
+  <rect class="fn" x="380" y="784" width="270" height="60" rx="6"/>
+  <text class="t-code" x="392" y="809">Поток launch_session.py</text>
+  <text class="t-sub" x="392" y="830">Только --auto-background</text>
+  <path class="edge" d="M650 814 H756" marker-end="url(#a1)"/>
+  <text class="t-arrow" x="703" y="801" text-anchor="middle">файлы</text>
+  <path class="file" d="M760 784 h176 l24 24 v36 h-200 z"/>
+  <path class="file" d="M936 784 v24 h24" fill="none"/>
+  <text class="t-code" x="772" y="809">PNG + границы</text>
+  <text class="t-sub" x="772" y="830">Профиль клиента</text>
+  <g transform="translate(0 240)">
   <rect x="0" y="640" width="1000" height="104" fill="#ffffff"/>
   <line x1="16" y1="648" x2="984" y2="648" stroke="#d3cfdd" stroke-width="1"/>
   <text x="20" y="668" font-family="Arial, sans-serif" font-size="13" font-weight="bold" fill="#2f2a3a">ЛЕГЕНДА МОДЕЛИ · 3/6</text>

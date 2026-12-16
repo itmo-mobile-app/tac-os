@@ -76,6 +76,15 @@ earlier build, point `--client-dir` at the directory containing
 `local-settings` to reuse it. The launcher checks the most recent valid
 legacy selection when the new settings file is absent.
 
+## Optional automatic background
+
+`./start-map --live-phone-position --auto-background` opts into downloading a
+Yandex Static API map after a live phone fix exits the saved geographic bounds.
+Set `YANDEX_STATIC_API_KEY` in the guest environment. Without the flag the local
+background behavior stays unchanged. Provider failures retain the previous map
+and delay attempts by at least 60 seconds. See [auto-background.md](auto-background.md)
+for geometry, attribution/terms, offline tests and the pending live-device check.
+
 ## Choose a local image at launch
 
 The command line can also set the saved selection. For example, use the

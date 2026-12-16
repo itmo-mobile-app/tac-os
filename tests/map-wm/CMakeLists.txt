@@ -67,6 +67,9 @@ set_tests_properties(map_local_background_two_clients PROPERTIES
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME map_auto_background
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_auto_background.py")
+    set_tests_properties(map_auto_background PROPERTIES TIMEOUT 20)
     add_test(NAME map_session_image_inputs
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_session_images.py")
     add_test(NAME map_session_settings_panel
