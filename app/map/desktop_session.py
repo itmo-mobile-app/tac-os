@@ -261,9 +261,10 @@ class AnalyzerProcess:
 
 
 class DesktopSession:
-    def __init__(self, background, position, camera_source=None, *, team=None, analyzer=None):
+    def __init__(self, background, position, camera_source=None, *, team=None, analyzer=None, auto=None):
         self.background = background
         self.analyzer = analyzer
+        self.auto = auto
         self.team = team
         self.viewport = Viewport()
         self.broker = BrokerLink(background.directory)
@@ -377,6 +378,27 @@ class DesktopSession:
         position = {key: value for key, value in self.position.items() if key != "headingDeg"}
         self.pending = encoded_view(view, position)
 
+    def follow_phone(self):
+        """With --auto-background, move the background to a live phone fix outside it (#192)."""
+        if self.auto is None or self.panel is not None:
+            return
+        selection = self.auto.take()
+        if selection is None:
+            self.auto.check(bounds_from(self.background.view), self.position)
+            return
+        previous_image, previous_file = self.background.view["image"], self.background.file
+        try:
+            self.background.apply(selection, self.position)
+        except (OSError, ValueError) as error:
+            self.auto.failed(error)
+            return
+        if previous_file == selection["file"] and previous_image != self.background.view["image"]:
+            # Only the newest automatic map stays in the profile.
+            Path(previous_image).unlink(missing_ok=True)
+        self.viewport = Viewport()
+        self.update_map()
+        print("Map: moved the background to the phone's position", file=sys.stderr)
+
     def handle(self, message):
         self.error = ""
         try:
@@ -475,6 +497,7 @@ class DesktopSession:
                                 self.update_map()
                         elif self.position["status"] != previous["status"]:
                             self.notify_phone()
+                    self.follow_phone()
                     update = self.pending or (self.panel is not None and self.panel.dirty)
                     readable, _, _ = select.select([host], [host] if update else [], [], 0.075)
                     if readable:
@@ -522,13 +545,13 @@ class DesktopSession:
 
 
 def run_desktop_map(command, config_fd, background, position, auto_connect, camera_source=None, *, team,
-                    analyzer=None):
+                    analyzer=None, auto=None):
     def terminate(signum, frame):
         raise SystemExit(128 + signum)
 
     previous = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        session = DesktopSession(background, position, camera_source, team=team, analyzer=analyzer)
+        session = DesktopSession(background, position, camera_source, team=team, analyzer=analyzer, auto=auto)
         return session.run(command, config_fd, auto_connect)
     finally:
         for sig, handler in previous.items():

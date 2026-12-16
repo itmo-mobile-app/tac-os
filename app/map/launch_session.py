@@ -16,6 +16,7 @@ import tempfile
 import urllib.error
 import urllib.request
 
+from auto_background import AutoBackground
 from desktop_session import (ASSETS, BOUND_KEYS, AnalyzerProcess, LocalBackground, encoded_view,
                              read_map, run_desktop_map)
 from team_profile import COLORS, load_team
@@ -196,6 +197,9 @@ def main():
     parser.add_argument("--observer-id", metavar="ID",
                         help="desktop: run the Analyzer as this observer while the camera preview is live; "
                              "its Observations appear on the map and go to the connected Broker")
+    parser.add_argument("--auto-background", action="store_true",
+                        help="desktop: when the live phone fix leaves the background, download a Yandex "
+                             "static map around it at the same scale and save it in this profile")
     parser.add_argument("vm_args", nargs=argparse.REMAINDER,
                         help="optional: -- tacvm map.bc [--config host.json]")
     args = parser.parse_args()
@@ -204,6 +208,8 @@ def main():
         parser.error("--image and --bounds must be supplied together")
     if args.observer_id is not None and not desktop:
         parser.error("--observer-id needs the desktop settings window")
+    if args.auto_background and not desktop:
+        parser.error("--auto-background needs the desktop settings window")
     if args.observer_id is not None and not args.observer_id.strip():
         parser.error("--observer-id must not be empty")
     if args.observer_id is not None and len(args.observer_id.encode("utf-8", "surrogateescape")) > 64:
@@ -303,8 +309,10 @@ def main():
             source.seek(0)
             vm = [*command[:2], "--config", f"/proc/self/fd/{source.fileno()}"]
             if desktop:
+                auto = AutoBackground(background.directory) if args.auto_background else None
                 parser.exit(run_desktop_map(vm, source.fileno(), background, position, args.live_phone_position,
-                                            config.get("cameraPreviewSource"), team=team, analyzer=analyzer))
+                                            config.get("cameraPreviewSource"), team=team, analyzer=analyzer,
+                                            auto=auto))
             if args.live_phone_position:
                 parser.exit(run_live_map(vm, source.fileno()))
             os.set_inheritable(source.fileno(), True)

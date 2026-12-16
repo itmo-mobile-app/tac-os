@@ -75,6 +75,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_broker_link.py")
     add_test(NAME map_viewport
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_viewport.py")
+    add_test(NAME map_auto_background
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_auto_background.py")
     add_test(NAME map_session_phone_camera
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_phone_camera.py")
     set_tests_properties(map_session_phone_camera PROPERTIES TIMEOUT 20)
