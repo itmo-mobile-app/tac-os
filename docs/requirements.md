@@ -164,6 +164,7 @@ acceptance criteria. The new requirements below are pending system acceptance in
 | ID | Requirement | Components |
 | --- | --- | --- |
 | FR-23 | Each client lets its user select a licensed or user-owned image and geographic bounds at launch or in Map settings. The client stores and restores this pair locally. It works offline and keeps the image and bounds on that client. | Map, Window Manager |
+| FR-24 | On explicit opt-in, the desktop client replaces its background with a Yandex static map of the same scale centered on the live phone fix when that fix leaves the current bounds. The client stores the new image and bounds like an FR-23 selection. Without the opt-in, or when the download fails, FR-23 applies unchanged. | Map |
 
 ## Non-functional requirements
 
@@ -193,8 +194,8 @@ for FR-2 remains open.
   camera heading to the laptop.
 - Hit detection by the replica guns themselves; "tag" is a game rule on top of observations.
 - Accounts, authentication, and security of the local network.
-- Automatic retrieval from external map services and cloud storage. FR-23 accepts a
-  user-supplied image with permission to use it.
+- Automatic retrieval from external map services and cloud storage, except the opt-in FR-24
+  background. FR-23 accepts a user-supplied image with permission to use it.
 
 ## Not decided yet
 

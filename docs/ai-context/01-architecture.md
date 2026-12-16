@@ -211,6 +211,10 @@ also open the phone camera as a tile over the map. The launcher manages
 the USB camera bridge and supplies the latest preview image through the
 existing local view channel. Map composes it with the background and its
 own position in one WM window. [Session setup](../testing/session-map.md)
+Under FR-24 and only with `--auto-background`, the launcher replaces the
+background when the live phone fix leaves it: it downloads a Yandex static map
+of the same scale around the phone and saves it like a manual selection
+([Automatic background](../../spec/map-rendering.md#automatic-background-192)).
 
 Probability affects marker opacity; it is not calculated by Map. `spec/data-model.md` is already
 approved by the Tactical Map and Analyzer owners and remains unchanged.

@@ -64,6 +64,7 @@ selection can be made at launch using one of these options.
 | `--image FILE --bounds SOUTH NORTH WEST EAST` | Local PNG or JPEG with four WGS84 bounds. |
 | `--map FILE.json` | Local version-1 descriptor and matching 960×640 PNG as defined above. |
 | `--default-background` | Reset this profile to the bundled map. |
+| `--auto-background` | Desktop only: replace the background around the live phone fix when it leaves the map (see "Automatic background"). |
 
 Direct image input accepts one frame up to 24 MiB, 16 million pixels and
 8192 pixels per side. The launcher applies image orientation and keeps the
@@ -150,6 +151,39 @@ Heading changes may trigger extra heartbeats up to four times a second.
 They never refresh GPS. The launcher forwards the value only to the desktop
 session's Analyzer as the camera heading (see "Tactical marks in the desktop
 Map"). It is not part of the Map view, and Map draws no compass (#187).
+
+### Automatic background (#192)
+
+With `--auto-background` (FR-24), the desktop session follows the live phone
+fix. When a `fix` lies outside the current bounds and the settings panel is
+closed, the launcher downloads one map in the background from the keyless
+Yandex Static API v1:
+
+```text
+https://static-maps.yandex.ru/1.x/?ll=LON,LAT&z=ZOOM&l=map&size=650,450&lang=ru_RU
+```
+
+Yandex maps use elliptical Mercator (EPSG:3395, WGS84 ellipsoid). The zoom is
+the integer whose 600-pixel width is closest to the current background's
+east-west span, clamped to 0–21. The launcher crops pixels 50–650 by 50–450,
+which keeps the Yandex logo and copyright in the bottom right corner, and
+centers the phone in that 600×400 (3:2) crop. The four bounds are the crop's
+edges converted back to WGS84. A point within 300 pixels of the antimeridian
+or north of 85° or south of −85° cannot be followed.
+
+The response must be a single 650×450 image of at most 2 MiB that arrives
+within 10 seconds. The launcher saves the crop as
+`<client-dir>/local-settings/auto-background.png` and applies it with its
+bounds exactly like a selection in the gear, so `settings.json` restores it on
+the next launch. The previous automatic copy is removed; a manually selected
+image stays in the profile. The Map view resets its zoom and receives the new
+image and bounds as a regular local view update.
+
+A failed download, an invalid image or a failed save keeps the current
+background and logs `Map: automatic background unavailable`. The launcher
+retries no sooner than 60 seconds later. Only the phone's position is sent to
+Yandex; the session sends nothing else. Without the option no map service is
+contacted.
 
 ### Local session settings
 

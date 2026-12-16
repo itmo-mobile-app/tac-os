@@ -210,6 +210,15 @@ orientation for five seconds, drops the bearing.
 Location sharing continues without it. An outside-map status means the fix lies
 beyond the image bounds. [Browser geolocation](https://developer.mozilla.org/en-US/docs/Web/API/Geolocation/watchPosition)
 
+To let the map follow the phone, add `--auto-background`, for example
+`./start-map --live-phone-position --auto-background`. When a fix lies outside
+the image and the gear is closed, the launcher downloads a Yandex static map of
+the same scale around the phone, saves it in the profile and shows it. The guest
+needs internet access for this. The terminal prints
+`Map: moved the background to the phone's position`, or
+`Map: automatic background unavailable` with the reason and retries a minute
+later. [Automatic background](../../spec/map-rendering.md#automatic-background-192)
+
 Click the maximize button in the Map title bar to fill the desktop work area.
 Click the same button to restore the previous size. Press **F11** for
 fullscreen with the title bar hidden. **Esc** or **F11** leaves fullscreen.

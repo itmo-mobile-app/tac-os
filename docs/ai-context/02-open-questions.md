@@ -238,6 +238,15 @@ OpenRouter is the selected provider for this sprint. The coordinator excluded YO
 FR-23 defines a local background for each client. The operator selects an image
 and its bounds in Map. [Local background contract](../../spec/map-rendering.md#local-map-background-186)
 
+The opt-in FR-24 background (#192) downloads Yandex static maps. Open:
+
+- Whether the project coordinator accepts this second internet service next to the
+  OpenRouter exception to NFR-1/C-8. Without the option the client stays offline.
+- Whether the Yandex Static API terms allow the keyless v1 endpoint for this project and
+  storing the images in the client profile. The crop keeps the logo and copyright.
+- Whether the background should follow the phone earlier, before it reaches the edge, and
+  whether old automatic maps should be cached for a return to the same area.
+
 The Map prototype's north-up coordinate conversion and PNG/JSON asset format are defined in
 `spec/map-rendering.md` and `01-architecture.md` → "Map prototype for Sprint 1". The real playground
 image and its geographic calibration still need to be supplied for deployment. Drawing-field
