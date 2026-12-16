@@ -188,8 +188,9 @@ With a VM launch config, the Analyzer reads these `app` keys:
 | `cycles` | Optional frame count, default `1`; `0` runs until the process is stopped; a negative value logs `analyzer-invalid-cycles` |
 | `poseSource` | Optional `runtime` (default: Runtime location and orientation) or `host`; otherwise `analyzer-invalid-pose-source` |
 
-The starts of two frames are at least `1000` ms apart: after a quick frame Analyzer waits with
-`time.sleep` for the rest of the second, and a slow vision call needs no wait.
+The starts of two frames are at least `4000` ms apart: after a quick frame Analyzer waits with
+`time.sleep` for the rest of the interval, and a slow vision call needs no wait. Four seconds keep
+one client under the free OpenRouter model's limit of about 20 requests a minute (#191).
 These keys hold a String or an Int; a value of another JSON type stops the Analyzer with a
 Runtime error.
 

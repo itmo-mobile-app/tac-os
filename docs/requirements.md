@@ -121,7 +121,7 @@ acceptance criteria. The new requirements below are pending system acceptance in
 
 | ID | Requirement | Components |
 | --- | --- | --- |
-| FR-1 | The Analyzer analyzes the latest frame of the operator's phone camera, connected by USB, once per second | Analyzer, Runtime |
+| FR-1 | The Analyzer analyzes the latest frame of the operator's phone camera, connected by USB, at most once every four seconds | Analyzer, Runtime |
 | FR-2 | An observation about another player requires an OpenRouter `present` result with the player's image box on an authorized image. Suppress publication for `absent`, `uncertain`, a missing box, HTTP 429, timeout, network failure or invalid response. | Analyzer, Runtime |
 | FR-3 | The Analyzer estimates the camera-relative angle and distance to the player from the image box, the camera's field of view and an assumed player height | Analyzer (`spec/analyzer-observation.md`) |
 | FR-4 | The operator's phone supplies the position and the heading of its camera. The heading is used only for the Analyzer's calculation; the Map shows no compass. The operator can share one position from their own connected phone or watch it move in their local Map window. The window identifies the source and reports the phone's accuracy in meters. Fixed test input must be labelled. | Analyzer, Runtime, Map |

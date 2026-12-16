@@ -162,8 +162,8 @@ are approved in `spec/target-aggregation.md`. Remaining open:
 - #187 groups observations by team within 20 m, so two players of one team closer
   than that become one target. Telling them apart needs an identity the bracelet
   does not provide.
-- At one Observation per second per client the stored history grows quickly. The
-  1 MiB SELECT limit holds on the order of 10,000 Observation rows, about an hour of
+- At one Observation every four seconds per client the stored history still grows. The
+  1 MiB SELECT limit holds on the order of 10,000 Observation rows, about five hours of
   continuous detections by two clients; a later restart fails explicitly until
   history cleanup is designed.
 
@@ -191,9 +191,10 @@ approved in `spec/runtime-api.md`. Remaining open:
 - Confirm the #141 Runtime interface and its failure behavior in a joint Analyzer and project
   coordinator run on approved images. Validate the updated sample set and bbox placement.
 - FR-2 suppression is implemented: each frame with a usable pose calls the cloud model once and
-  sends nothing without `present` and a box. The #187 Analyzer uploads at most one frame per
-  second. Cost and the free-tier rate limit (HTTP 429 suppresses the frame) at that rate are not
-  measured.
+  sends nothing without `present` and a box. The Analyzer uploads at most one frame every four
+  seconds (#191), which keeps one client under the free model's limit of about 20 requests a
+  minute. Two clients sharing one OpenRouter key, the daily free-tier quota and the cost of a paid
+  model are not measured; HTTP 429 suppresses the frame.
 - The model returns one box and one bracelet color per frame, so a frame with several players
   reports at most one of them. Which player it describes is the model's choice.
 - The distance assumes that the box holds one whole standing player of 1.7 m in an upright

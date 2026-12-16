@@ -124,7 +124,7 @@ def start_map(tacvm, bytecode, directory, ipc):
 
 
 def check_two_observations(lines, before_ms, after_ms, team, pose=(LAT, LON, HEADING)):
-    """Two cycles, one Observation each, with starts at least one second apart."""
+    """Two cycles, one Observation each, with starts at least four seconds apart."""
     messages = [json.loads(line) for line in lines]
     assert len(messages) == 2, messages
     latitude, longitude, confidence = expected_observation(*pose)
@@ -138,7 +138,7 @@ def check_two_observations(lines, before_ms, after_ms, team, pose=(LAT, LON, HEA
         assert math.isclose(message["confidence"], confidence, abs_tol=1e-9), message
         assert type(message["timestamp"]) is int, message
         assert before_ms <= message["timestamp"] <= after_ms, message
-    assert messages[1]["timestamp"] - messages[0]["timestamp"] >= 950, messages
+    assert messages[1]["timestamp"] - messages[0]["timestamp"] >= 3950, messages
 
 
 def vision_env(directory, mode, color=""):
@@ -217,13 +217,13 @@ def case_map_absent(tacvm, analyzer, directory):
 
 def case_repeated_cycles(tacvm, analyzer, directory):
     """A continuous run reports a repeated quiet state once instead of once per frame, and
-    waits one second between the starts of two cycles."""
+    waits four seconds between the starts of two cycles."""
     quiet = write_config(directory, "quiet", directory / "quiet.sock", cycles=3)
     env, _ = vision_env(directory, "absent")
     done, elapsed = run_analyzer(tacvm, analyzer, quiet, env)
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines() == ["analyzer-suppressed absent"], done.stdout
-    assert 2.0 <= elapsed < BOUND_S, elapsed
+    assert 8.0 <= elapsed < BOUND_S, elapsed
 
     env, _ = vision_env(directory, "present-no-box")
     no_box = write_config(directory, "repeat", directory / "repeat.sock", cycles=2)
@@ -312,7 +312,7 @@ def main():
                             "analyzer-invalid-cycles", cycles=-1)
         case_invalid_config(tacvm, analyzer, directory, "bad-pose-source",
                             "analyzer-invalid-pose-source", poseSource="phone")
-    print("analyzer_tc_live_e2e passed: AI-gated cycles one second apart, team, suppression, "
+    print("analyzer_tc_live_e2e passed: AI-gated cycles four seconds apart, team, suppression, "
           "absent Map, launcher pose, position, heading and configuration failures")
 
 

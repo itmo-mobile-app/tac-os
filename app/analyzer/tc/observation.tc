@@ -47,8 +47,9 @@ fun confidenceDistanceScaleM(): Float {
     return 25.0;
 }
 
+// Four seconds keep the free vision model under its 20 requests a minute (#191).
 fun cycleIntervalMs(): Int {
-    return 1000;
+    return 4000;
 }
 
 fun pi(): Float {

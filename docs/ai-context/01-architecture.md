@@ -125,7 +125,7 @@ Each process runs its own VM instance.
 Responsible for:
 
 - requesting AI recognition of the latest authorized camera frame through the Runtime vision API,
-  at most once per second;
+  at most once every four seconds;
 - deriving the camera-relative angle and distance from the player's image box, and observation
   confidence, using `spec/analyzer-observation.md`;
 - reading device position and camera heading through Runtime APIs or the desktop launcher;
@@ -260,7 +260,7 @@ USB phone camera -> desktop launcher (latest preview PNG, phone position and cam
                          |
                          | vision.status / vision.bbox / vision.teamColor
                          v
-                  Analyzer (.tc / VM), at most one frame per second
+                  Analyzer (.tc / VM), at most one frame every 4 s
                          |
                          | computes coordinates, team and confidence; builds Observation
                          v
