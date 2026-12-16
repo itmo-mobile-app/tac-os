@@ -37,10 +37,12 @@ type service struct {
 	seen    map[string]map[string]acceptedStamp
 	publish func(aggregation.Target) error
 	now     func() time.Time
+	// Receives one line per accepted Observation; run sets it to the service logger.
+	logf func(format string, args ...any)
 }
 
 func newService(db sqlExecutor, publish func(aggregation.Target) error, now func() time.Time) *service {
-	return &service{db: db, agg: aggregation.NewAggregator(), seen: make(map[string]map[string]acceptedStamp), publish: publish, now: now}
+	return &service{db: db, agg: aggregation.NewAggregator(), seen: make(map[string]map[string]acceptedStamp), publish: publish, now: now, logf: func(string, ...any) {}}
 }
 
 func (s *service) exec(ctx context.Context, sql string) (dbclient.Result, error) {
@@ -73,21 +75,23 @@ func (s *service) saveObservation(ctx context.Context, targetID string, o aggreg
 	_, err := s.exec(ctx, stmt)
 	return err
 }
-func (s *service) persistTarget(ctx context.Context, t aggregation.Target) error {
+
+// persistTarget reports whether it inserted a new target row.
+func (s *service) persistTarget(ctx context.Context, t aggregation.Target) (bool, error) {
 	key := dbclient.SQLString(t.TargetID)
 	r, err := s.exec(ctx, "SELECT target_id FROM targets WHERE target_id = "+key+";")
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(r.Columns) != 1 || r.Columns[0].Name != "target_id" || r.Columns[0].Type != "TEXT" {
-		return errors.New("unexpected DBMS target SELECT columns")
+		return false, errors.New("unexpected DBMS target SELECT columns")
 	}
 	if len(r.Rows) > 1 {
-		return errors.New("multiple target rows for same target_id")
+		return false, errors.New("multiple target rows for same target_id")
 	}
 	for _, row := range r.Rows {
 		if len(row) != 1 || row[0] != t.TargetID {
-			return errors.New("unexpected DBMS target SELECT row")
+			return false, errors.New("unexpected DBMS target SELECT row")
 		}
 	}
 	values := fmt.Sprintf("%s, %s, %s, %d", sqlReal(t.Latitude), sqlReal(t.Longitude), sqlReal(t.Probability), t.LastSeenAt)
@@ -98,7 +102,7 @@ func (s *service) persistTarget(ctx context.Context, t aggregation.Target) error
 		stmt = fmt.Sprintf("UPDATE targets SET latitude = %s, longitude = %s, probability = %s, last_seen_at = %d WHERE target_id = %s;", sqlReal(t.Latitude), sqlReal(t.Longitude), sqlReal(t.Probability), t.LastSeenAt, key)
 	}
 	_, err = s.exec(ctx, stmt)
-	return err
+	return len(r.Rows) == 0, err
 }
 func asAggregation(o validation.Observation) aggregation.Observation {
 	return aggregation.Observation{ObserverID: o.ObserverID, Team: o.Team, Latitude: o.Latitude, Longitude: o.Longitude, Confidence: o.Confidence, Timestamp: o.Timestamp}
@@ -136,20 +140,27 @@ func (s *service) observation(ctx context.Context, payload string) (bool, error)
 		s.seen[targetID] = make(map[string]acceptedStamp)
 	}
 	s.seen[targetID][o.ObserverID] = acceptedStamp{raw: o.Timestamp, normalized: norm}
+	outcome := "unchanged"
 	if t != nil {
-		if err := s.persistTarget(ctx, *t); err != nil {
+		created, err := s.persistTarget(ctx, *t)
+		if err != nil {
 			return false, err
 		}
 		if err := s.publish(*t); err != nil {
 			return false, fmt.Errorf("publish target: %w", err)
 		}
+		outcome = fmt.Sprintf("updated probability=%.2f", t.Probability)
+		if created {
+			outcome = fmt.Sprintf("created probability=%.2f", t.Probability)
+		}
 	}
+	s.logf("observation processed observer=%q team=%s target=%q %s", o.ObserverID, o.Team, targetID, outcome)
 	return true, nil
 }
 func (s *service) tick(ctx context.Context) error {
 	targets, _ := s.agg.RecalculateAll(s.now().UnixMilli())
 	for _, t := range targets {
-		if err := s.persistTarget(ctx, t); err != nil {
+		if _, err := s.persistTarget(ctx, t); err != nil {
 			return err
 		}
 		if err := s.publish(t); err != nil {
@@ -192,6 +203,7 @@ func run(ctx context.Context, c config, logger *log.Logger, ready chan<- struct{
 		return err
 	}
 	s := newService(db, pub, time.Now)
+	s.logf = logger.Printf
 	if err := s.initSchema(ctx); err != nil {
 		return err
 	}
@@ -243,16 +255,14 @@ func run(ctx context.Context, c config, logger *log.Logger, ready chan<- struct{
 				logger.Printf("ignoring unexpected message: %q", line)
 				continue
 			}
-			accepted, err := s.observation(ctx, strings.TrimPrefix(line, "MSG observations "))
+			// The service logs each accepted Observation itself.
+			_, err := s.observation(ctx, strings.TrimPrefix(line, "MSG observations "))
 			if err != nil {
 				if errors.Is(err, errBadObservation) {
 					logger.Printf("%v", err)
 					continue
 				}
 				return err
-			}
-			if accepted {
-				logger.Printf("observation processed")
 			}
 		case <-ticker.C:
 			if err := s.tick(ctx); err != nil {

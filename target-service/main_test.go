@@ -415,3 +415,27 @@ func TestAmbiguousWriteNoReplay(t *testing.T) {
 		})
 	}
 }
+
+// Each accepted Observation is logged with its observer, team, target and outcome (#196).
+func TestObservationLogLine(t *testing.T) {
+	now := time.UnixMilli(1800000000000)
+	s := newService(&mockDB{}, func(aggregation.Target) error { return nil }, func() time.Time { return now })
+	var lines []string
+	s.logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	ctx := context.Background()
+	if err := s.initSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range []string{obs("o1", 0.8, now.UnixMilli()), obs("o2", 0.6, now.UnixMilli()), obs("o1", 1, now.UnixMilli())} {
+		if _, err := s.observation(ctx, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{
+		`observation processed observer="o1" team=red target="o1:1800000000000" created probability=0.80`,
+		`observation processed observer="o2" team=red target="o1:1800000000000" updated probability=0.92`,
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("log lines:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+}
