@@ -88,4 +88,9 @@ func TestRealDBMSIntegration(t *testing.T) {
 	if err != nil || len(empty.Columns) != 1 || len(empty.Rows) != 0 {
 		t.Fatalf("empty SELECT: %+v, %v", empty, err)
 	}
+	// Target Service may stay quiet longer than -io-timeout between writes (#189).
+	time.Sleep(2500 * time.Millisecond)
+	if _, err := c.Exec(ctx, "INSERT INTO client_test (id, label, score) VALUES (1, 'idle', 0.1);"); err != nil {
+		t.Fatalf("write after idle connection: %v", err)
+	}
 }
