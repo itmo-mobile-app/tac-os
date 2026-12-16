@@ -188,8 +188,10 @@ def case_suppressed(tacvm, analyzer, directory):
              ("uncertain", "analyzer-suppressed uncertain"),
              ("present-no-box", "analyzer-rejected no-box"),
              ("present-far", "analyzer-rejected distance")]
-    cases += [(mode, "analyzer-suppressed unavailable")
-              for mode in ("api-error", "invalid", "legacy-schema", "invalid-color", "empty")]
+    cases += [("api-error", "analyzer-suppressed unavailable: helper-failed"),
+              ("http-429", "analyzer-suppressed unavailable: http-429")]
+    cases += [(mode, "analyzer-suppressed unavailable: invalid-result")
+              for mode in ("invalid", "legacy-schema", "invalid-color", "empty")]
     for mode, expected in cases:
         env, started = vision_env(directory, mode, "red")
         done, elapsed = run_analyzer(tacvm, analyzer, config, env)
@@ -201,7 +203,7 @@ def case_suppressed(tacvm, analyzer, directory):
     env, started = vision_env(directory, "present")
     env.pop("TACOS_VISION_ALLOW_UPLOAD")
     done, _ = run_analyzer(tacvm, analyzer, config, env)
-    assert done.stdout.splitlines() == ["analyzer-suppressed unavailable"], done.stdout
+    assert done.stdout.splitlines() == ["analyzer-suppressed unavailable: upload-not-authorized"], done.stdout
     assert not started.exists(), "Helper started without consent"
 
 
@@ -224,6 +226,12 @@ def case_repeated_cycles(tacvm, analyzer, directory):
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines() == ["analyzer-suppressed absent"], done.stdout
     assert 8.0 <= elapsed < BOUND_S, elapsed
+
+    # A summary of the frames since the previous one starts each later cycle (#194).
+    stats = write_config(directory, "stats", directory / "stats.sock", cycles=3, statsIntervalMs=1)
+    done, _ = run_analyzer(tacvm, analyzer, stats, env)
+    summary = "analyzer-stats frames=1 sent=0 suppressed=1 unavailable=0 rejected=0 no-pose=0"
+    assert done.stdout.splitlines() == ["analyzer-suppressed absent", summary, summary], done.stdout
 
     env, _ = vision_env(directory, "present-no-box")
     no_box = write_config(directory, "repeat", directory / "repeat.sock", cycles=2)
@@ -312,8 +320,10 @@ def main():
                             "analyzer-invalid-cycles", cycles=-1)
         case_invalid_config(tacvm, analyzer, directory, "bad-pose-source",
                             "analyzer-invalid-pose-source", poseSource="phone")
+        case_invalid_config(tacvm, analyzer, directory, "bad-stats",
+                            "analyzer-invalid-stats-interval", statsIntervalMs=0)
     print("analyzer_tc_live_e2e passed: AI-gated cycles four seconds apart, team, suppression, "
-          "absent Map, launcher pose, position, heading and configuration failures")
+          "failure codes, stats, absent Map, launcher pose, position, heading and configuration failures")
 
 
 if __name__ == "__main__":

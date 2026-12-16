@@ -155,6 +155,7 @@ void test_vision_result_accessors(Runtime& runtime) {
         check(read("vision.bbox", item.reply) == item.bbox, item.reply);
     }
     check(runtime.has_function("vision.bbox", 1), "vision.bbox missing");
+    check(runtime.has_function("vision.error", 0), "vision.error missing");
     expect_runtime_error([&] { runtime.call("vision.bbox", {Value::int_value_of(0)}); });
     check(runtime.has_function("vision.teamColor", 1), "vision.teamColor missing");
     expect_runtime_error([&] { runtime.call("vision.teamColor", {Value::int_value_of(0)}); });

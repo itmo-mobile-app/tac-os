@@ -183,8 +183,10 @@ read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY
 1. Start sharing on the phone and hold it in landscape with the rear camera
    facing the scene, so that people look upright in the Map camera tile
    (the Analyzer assumes such a 16:9 frame). Start the camera in Map. The terminal shows one
-   Analyzer state at a time, for example `analyzer-suppressed absent` while
-   nobody is in view. Without a fix or heading it shows
+   Analyzer state at a time, each line prefixed with the local time, for example
+   `analyzer-suppressed absent` while nobody is in view. Once a minute it adds an
+   `analyzer-stats` line with the counts of that minute's frames. A failed AI call shows its
+   reason, for example `analyzer-suppressed unavailable: http-429` for a provider rate limit. Without a fix or heading it shows
    `analyzer-location-unavailable` or `analyzer-heading-unavailable` and
    uploads nothing.
 2. Point the camera at the person with the bracelet, keeping the whole
@@ -195,7 +197,7 @@ read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY
 3. Point the camera at a scene without a person, for example the bracelet
    alone. Expect `analyzer-suppressed absent` or `uncertain` and no new mark.
 4. Unset `TACOS_VISION_ALLOW_UPLOAD` and restart. Expect
-   `analyzer-suppressed unavailable` and no upload.
+   `analyzer-suppressed unavailable: upload-not-authorized` and no upload.
 5. Start the server from section 4, or `./start-server --host IP` on a
    separate computer, and a second client with another `--observer-id`, for
    example `phone-B`, and `--team-color red`. Marks are shown only in clients

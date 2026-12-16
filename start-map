@@ -81,7 +81,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-LD_LIBRARY_PATH="$wm_libs" "$wm" -backend sdl -socket "$session/wm" -events "$session/events" &
+# Prefix every client log line with the local time (#195). The launcher's own
+# output is unbuffered so each line is stamped when it happens.
+stamp() {
+    local line
+    while IFS= read -r line; do printf '%(%H:%M:%S)T %s\n' -1 "$line"; done
+}
+export PYTHONUNBUFFERED=1
+LD_LIBRARY_PATH="$wm_libs" "$wm" -backend sdl -socket "$session/wm" -events "$session/events" > >(stamp) 2>&1 &
 wm_pid=$!
 for (( attempt=0; attempt<100; attempt++ )); do
     if [[ -S $session/wm && -S $session/events ]]; then break; fi
@@ -92,7 +99,7 @@ done
 
 profile=${XDG_DATA_HOME:-"$HOME/.local/share"}/tac-os/map
 setsid "$python" -B "$repo/app/map/launch_session.py" --wm-socket-dir "$session" \
-    --client-dir "$profile" "$@" <&0 &
+    --client-dir "$profile" "$@" <&0 > >(stamp) 2>&1 &
 app_pid=$!
 status=0
 wait -n -p finished "$app_pid" "$wm_pid" || status=$?

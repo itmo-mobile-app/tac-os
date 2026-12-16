@@ -107,6 +107,7 @@ after the preview. The
 
 ```text
 vision.recognize() -> String
+vision.error() -> String
 vision.status(result: String) -> String
 vision.teamColor(result: String) -> String
 vision.bbox(result: String) -> String
@@ -142,8 +143,25 @@ status from the vision JSON and returns an empty String for empty or invalid inp
 unknown color and for empty or invalid input. `vision.bbox(result)` returns the box
 as a flat JSON object with the keys `x`, `y`, `w`, `h`, readable with
 `json.getFloat`, or the empty String when the box is `null` and for empty or invalid
-input. The accessors perform no I/O and throw `RuntimeError` for a non-String argument. Runtime discards helper
-diagnostics and exposes only validated result fields. Each recognition invocation may be
+input. The accessors perform no I/O and throw `RuntimeError` for a non-String argument. Runtime exposes only
+validated result fields and, through `vision.error()`, a fixed failure code (#193).
+
+`vision.error()` returns the empty String after a `vision.recognize()` call that produced a valid
+result, and otherwise one of these codes for the most recent call:
+
+| Code | Cause |
+| --- | --- |
+| `upload-not-authorized` | `TACOS_VISION_ALLOW_UPLOAD` is not `1` |
+| `no-image` | `TACOS_VISION_IMAGE` is unset or empty |
+| `helper-unavailable` | The helper could not be started |
+| `timeout` | The helper ran past 16 seconds or reported that the provider timed out |
+| `http-NNN` | The provider answered with HTTP status `NNN`, for example `http-429` for a rate limit |
+| `empty-content` | The model returned no content |
+| `helper-failed` | Any other helper failure |
+| `invalid-result` | The helper succeeded but its output is not a valid result |
+
+Runtime reads at most 512 bytes of the helper's stderr only to choose a code. The helper's text,
+the provider's response and credentials never reach the program. Each recognition invocation may be
 retried explicitly by the caller, subject to the provider's cost and rate limits.
 
 The result describes image contents. Analyzer derives the angle and distance of

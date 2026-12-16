@@ -73,6 +73,7 @@ object RuntimeFunctions {
         "window.close" to Signature(emptyList(), Type.INT),
         "camera.preview" to Signature(emptyList(), Type.INT),
         "vision.recognize" to Signature(emptyList(), Type.STRING),
+        "vision.error" to Signature(emptyList(), Type.STRING),
         "vision.status" to Signature(listOf(Type.STRING), Type.STRING),
         "vision.teamColor" to Signature(listOf(Type.STRING), Type.STRING),
         "vision.bbox" to Signature(listOf(Type.STRING), Type.STRING),

@@ -68,21 +68,21 @@ with a separate minimal `.tc` IPC test receiver, not the graphical Map. It check
 the received Observations against
 an independent implementation of `spec/analyzer-observation.md`: coordinates,
 confidence, team, exact field set, one Observation per frame, frame starts at
-least one second apart and socket cleanup.
+least four seconds apart, failure codes, the `analyzer-stats` summary and socket cleanup.
 
 Failure behavior, each case bounded in time and sending no Observation:
 
 | Situation | Analyzer result |
 | --- | --- |
 | AI result `absent` or `uncertain` | `analyzer-suppressed absent` / `analyzer-suppressed uncertain`, exit status 0 |
-| Vision unavailable (no opt-in, provider error, invalid result) | `analyzer-suppressed unavailable`, exit status 0 |
+| Vision unavailable (no opt-in, provider error, invalid result) | `analyzer-suppressed unavailable: <code>`, for example `http-429`, exit status 0 |
 | `present` without a box | `analyzer-rejected no-box`, exit status 0 |
 | Person farther than 100 m | `analyzer-rejected distance`, exit status 0 |
 | Map not listening | `analyzer-sent -1`, exit status 0, diagnostic on stderr |
 | Position or heading unavailable or out of range | `analyzer-location-unavailable` / `analyzer-heading-unavailable`, exit status 0, no vision call |
 | Missing or empty `observerId` | `analyzer-missing-observer`, exit status 0 |
 | `observerId` longer than 64 bytes | `analyzer-invalid-observer`, exit status 0 |
-| Invalid `cycles` or `poseSource` | `analyzer-invalid-cycles` / `analyzer-invalid-pose-source`, exit status 0 |
+| Invalid `cycles`, `poseSource` or `statsIntervalMs` | `analyzer-invalid-cycles` / `analyzer-invalid-pose-source` / `analyzer-invalid-stats-interval`, exit status 0 |
 
 The test also covers repeated cycles (a repeated quiet state is logged once)
 and the launcher pose channel (`poseSource: "host"`): the latest packet wins,

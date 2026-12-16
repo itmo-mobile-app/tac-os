@@ -43,6 +43,13 @@ def main():
         print("private-provider-error", file=sys.stderr)
         print('{"status":"absent","bbox":null,"teamColor":null}')
         sys.exit(1)
+    elif mode in ("http-429", "timeout", "empty-content"):
+        # The real helper's diagnostics; Runtime reduces them to fixed codes (#193).
+        message = {"http-429": "vision API returned HTTP 429",
+                   "timeout": "vision API unavailable or timed out",
+                   "empty-content": "vision model returned empty content (check reasoning and token limit)"}
+        print("openrouter-vision:", message[mode], file=sys.stderr)
+        sys.exit(1)
     elif mode == "stall-after-output":
         print('{"status":"present","bbox":null,"teamColor":"red"}', flush=True)
         # Also exercise a stalled helper after EOF, before successful process exit.

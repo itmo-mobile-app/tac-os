@@ -222,7 +222,8 @@ Map, `analyzer-rejected distance` beyond 100 m), `analyzer-rejected no-box`
 without a box, or `analyzer-suppressed absent|uncertain` (#187, FR-2).
 Use an approved positive and negative image; record fixture ID and status.
 Without consent or on provider failure the result is
-`analyzer-suppressed unavailable` and nothing is sent. No live frame
+`analyzer-suppressed unavailable: <code>` (for example `upload-not-authorized` or `http-429`)
+and nothing is sent. No live frame
 alignment or model accuracy is established by `analyzer_tc_live_e2e`.
 The desktop session runs the same Analyzer on the phone camera with
 `--observer-id`; see the [Map acceptance guide](../testing/desktop-map-acceptance.md#6-check-tactical-marks).

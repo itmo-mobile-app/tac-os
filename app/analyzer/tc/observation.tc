@@ -52,6 +52,11 @@ fun cycleIntervalMs(): Int {
     return 4000;
 }
 
+// Default period of the `analyzer-stats` summary (#194).
+fun statsIntervalMs(): Int {
+    return 60000;
+}
+
 fun pi(): Float {
     return 3.141592653589793;
 }
@@ -493,9 +498,10 @@ fun main() {
 
 // ---- Configured analysis loop ----
 // Launch settings: `observerId` (required), `cycles` (optional, default 1; 0 repeats until the
-// process is stopped) and `poseSource` (optional): `runtime` (default) reads the Runtime
+// process is stopped), `poseSource` (optional): `runtime` (default) reads the Runtime
 // location and orientation APIs, `host` takes the newest pose packet from the launcher (see
-// latestHostPose below).
+// latestHostPose below), and `statsIntervalMs` (optional, positive, default 60000): the period
+// of the frame summary.
 fun runAnalyzer(config: String) {
     if (!json.hasKey(config, "observerId")) {
         runtime.log("analyzer-missing-observer");
@@ -529,16 +535,64 @@ fun runAnalyzer(config: String) {
             return;
         }
     }
+    let statsPeriod: Int = statsIntervalMs();
+    if (json.hasKey(config, "statsIntervalMs")) {
+        statsPeriod = json.getInt(config, "statsIntervalMs");
+    }
+    if (statsPeriod <= 0) {
+        runtime.log("analyzer-invalid-stats-interval");
+        return;
+    }
     let pose: String = "";
     let done: Int = 0;
     let previous: String = "";
     let running: Bool = true;
+    // Frame counts since the last summary (#194).
+    let statsStarted: Int = time.nowMs();
+    let frames: Int = 0;
+    let sent: Int = 0;
+    let suppressed: Int = 0;
+    let unavailable: Int = 0;
+    let rejected: Int = 0;
+    let noPose: Int = 0;
     while (running) {
         const started: Int = time.nowMs();
+        if (frames > 0) {
+            if (started - statsStarted >= statsPeriod) {
+                runtime.log(statsLine(frames, sent, suppressed, unavailable, rejected, noPose));
+                statsStarted = started;
+                frames = 0;
+                sent = 0;
+                suppressed = 0;
+                unavailable = 0;
+                rejected = 0;
+                noPose = 0;
+            }
+        }
         if (fromHost) {
             pose = latestHostPose(pose);
         }
         const state: String = analyzeFrame(observerId, fromHost, pose);
+        frames = frames + 1;
+        if (state == "") {
+            sent = sent + 1;
+        } else if (state == "analyzer-location-unavailable") {
+            noPose = noPose + 1;
+        } else if (state == "analyzer-heading-unavailable") {
+            noPose = noPose + 1;
+        } else if (state == "analyzer-suppressed absent") {
+            suppressed = suppressed + 1;
+        } else if (state == "analyzer-suppressed uncertain") {
+            suppressed = suppressed + 1;
+        } else if (state == "analyzer-rejected no-box") {
+            rejected = rejected + 1;
+        } else if (state == "analyzer-rejected distance") {
+            rejected = rejected + 1;
+        } else if (state == "analyzer-rejected result") {
+            rejected = rejected + 1;
+        } else {
+            unavailable = unavailable + 1;
+        }
         // A repeated quiet state is reported once, so a continuous run does not flood the log.
         // Every send is reported by analyzeFrame itself and returns an empty state.
         if (state != previous) {
@@ -569,6 +623,16 @@ fun pause(started: Int) {
     if (wait > 0) {
         time.sleep(wait);
     }
+}
+
+fun statsLine(frames: Int, sent: Int, suppressed: Int, unavailable: Int, rejected: Int,
+               noPose: Int): String {
+    let line: String = text.concat("analyzer-stats frames=", text.fromInt(frames));
+    line = text.concat(line, text.concat(" sent=", text.fromInt(sent)));
+    line = text.concat(line, text.concat(" suppressed=", text.fromInt(suppressed)));
+    line = text.concat(line, text.concat(" unavailable=", text.fromInt(unavailable)));
+    line = text.concat(line, text.concat(" rejected=", text.fromInt(rejected)));
+    return text.concat(line, text.concat(" no-pose=", text.fromInt(noPose)));
 }
 
 // One frame: device pose, AI recognition, then IPC delivery.
@@ -617,7 +681,8 @@ fun analyzeFrame(observerId: String, fromHost: Bool, pose: String): String {
     if (reason == 3) {
         const decision: String = vision.status(result);
         if (decision == "") {
-            return "analyzer-suppressed unavailable";
+            // The Runtime's fixed failure code, such as http-429 or timeout (#193).
+            return text.concat("analyzer-suppressed unavailable: ", vision.error());
         }
         return text.concat("analyzer-suppressed ", decision);
     }

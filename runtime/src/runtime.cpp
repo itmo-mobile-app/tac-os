@@ -298,7 +298,8 @@ Value runtime_log(
         );
     }
 
-    output << args[0].string_value << '\n';
+    // Flush each line: a piped log (`./start-map | tee`) must not lag behind events (#195).
+    output << args[0].string_value << '\n' << std::flush;
     return Value::int_value_of(0);
 }
 
@@ -613,6 +614,9 @@ const Runtime::FunctionEntry* Runtime::find_function(const std::string& name) {
         }}},
         {"vision.recognize", {0, [](Runtime&, std::ostream&, const std::vector<Value>&) {
             return Value::string_value_of(detail::vision_recognize());
+        }}},
+        {"vision.error", {0, [](Runtime&, std::ostream&, const std::vector<Value>&) {
+            return Value::string_value_of(detail::vision_error());
         }}},
         {"vision.status", {1, [](Runtime&, std::ostream&, const std::vector<Value>& args) {
             if (args[0].kind != ValueKind::String) {

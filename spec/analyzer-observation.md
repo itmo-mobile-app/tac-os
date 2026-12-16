@@ -187,6 +187,7 @@ With a VM launch config, the Analyzer reads these `app` keys:
 | `observerId` | Required String of 1–64 UTF-8 bytes ([`data-model.md`](data-model.md)); a missing or empty value logs `analyzer-missing-observer`, a longer one `analyzer-invalid-observer` |
 | `cycles` | Optional frame count, default `1`; `0` runs until the process is stopped; a negative value logs `analyzer-invalid-cycles` |
 | `poseSource` | Optional `runtime` (default: Runtime location and orientation) or `host`; otherwise `analyzer-invalid-pose-source` |
+| `statsIntervalMs` | Optional period of the frame summary, default `60000`; a value of `0` or less logs `analyzer-invalid-stats-interval` |
 
 The starts of two frames are at least `4000` ms apart: after a quick frame Analyzer waits with
 `time.sleep` for the rest of the interval, and a slow vision call needs no wait. Four seconds keep
@@ -209,13 +210,25 @@ Each frame logs one line:
 | --- | --- |
 | `analyzer-sent 1` | The Observation was delivered to Map |
 | `analyzer-sent -1` | Map is absent; the Observation was not delivered |
-| `analyzer-suppressed <absent\|uncertain\|unavailable>` | `NOT_CONFIRMED` |
+| `analyzer-suppressed <absent\|uncertain>` | `NOT_CONFIRMED` |
+| `analyzer-suppressed unavailable: <code>` | `NOT_CONFIRMED`: vision failed with the `vision.error()` code ([`runtime-api.md`](runtime-api.md#still-image-vision-api-141-approved)), for example `http-429` |
 | `analyzer-rejected no-box` | `NO_BOX` |
 | `analyzer-rejected distance` | `INVALID_DISTANCE` |
 | `analyzer-rejected result` | `INVALID_RESULT` |
 | `analyzer-location-unavailable`, `analyzer-heading-unavailable` | Unusable pose |
 
 A repeated state without a delivery is logged once; every delivery is logged.
+
+Before a frame, once at least `statsIntervalMs` have passed since the previous summary (or the
+start) and at least one frame ran, the Analyzer logs the frames of that period (#194):
+
+```text
+analyzer-stats frames=N sent=N suppressed=N unavailable=N rejected=N no-pose=N
+```
+
+`sent` counts deliveries (including `analyzer-sent -1`), `suppressed` the `absent` and
+`uncertain` results, `unavailable` failed vision calls, `rejected` the `analyzer-rejected` lines
+and `no-pose` the frames without a usable position or heading. The counts then restart from zero.
 
 ## Implementation status
 

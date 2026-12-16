@@ -5,6 +5,7 @@ fun main() {
     let status = vision.status(recognition);
     if (status == "") {
         runtime.log("vision-unavailable");
+        runtime.log(vision.error());
     } else {
         runtime.log(status);
         let color = vision.teamColor(recognition);
