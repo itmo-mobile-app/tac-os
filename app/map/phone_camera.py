@@ -13,8 +13,16 @@ import threading
 import time
 
 
+# The phone streams FRAME; the Map window shows the THUMBNAIL preview, while
+# the Analyzer uploads the full frame so that a team bracelet stays legible (#198).
+FRAME = (1280, 720)
 THUMBNAIL = (640, 360)
 USB_SINK = "/dev/video42"
+
+
+def full_frame(preview):
+    """The JPEG of the full frame written next to the preview PNG."""
+    return Path(preview).with_name("vision-frame.jpg")
 
 
 def usb_tools():
@@ -98,7 +106,8 @@ def start_usb_bridge(stack, stop, env, serial):
     if stop.is_set():
         raise InterruptedError
     bridge = stack.enter_context(capture_process([
-        "scrcpy", "-s", serial, "--video-source=camera", "--camera-facing=back", "--camera-size=1280x720",
+        "scrcpy", "-s", serial, "--video-source=camera", "--camera-facing=back",
+        f"--camera-size={FRAME[0]}x{FRAME[1]}",
         "--no-audio", "--no-control", "--no-window", f"--v4l2-sink={USB_SINK}"
     ], env=env, stdout=subprocess.DEVNULL))
     deadline = time.monotonic() + 10
@@ -159,7 +168,7 @@ class PhoneCamera:
                     return
                 if device == "test-pattern":
                     source = ["videotestsrc", "is-live=true", "pattern=ball",
-                              "!", "video/x-raw,width=640,height=360,framerate=8/1"]
+                              "!", f"video/x-raw,width={FRAME[0]},height={FRAME[1]},framerate=8/1"]
                 else:
                     path = Path(device).resolve()
                     if not re.fullmatch(r"/dev/video[0-9]+", str(path)) or not path.is_char_device():
@@ -168,17 +177,27 @@ class PhoneCamera:
                 capture = stack.enter_context(capture_process([
                     "gst-launch-1.0", "-q", *source, "!", "videorate", "drop-only=true", "!",
                     "videoscale", "add-borders=true", "!", "videoconvert", "!",
-                    "video/x-raw,format=RGB,width=640,height=360,pixel-aspect-ratio=1/1,framerate=8/1",
+                    f"video/x-raw,format=RGB,width={FRAME[0]},height={FRAME[1]},pixel-aspect-ratio=1/1,framerate=8/1",
                     "!", "fdsink", "fd=1",
                 ], stdout=subprocess.PIPE))
                 self.read_frames(capture, bridge)
         finally:
+            # A stopped camera must not leave a frame for the next upload.
+            full_frame(self.image).unlink(missing_ok=True)
             if self.image.exists():
                 # A draw already queued in WM can still open this exact path after a stop.
                 from PIL import Image
-                self.replace_frame(Image.new("RGB", (1, 1)))
+                self.replace_preview(Image.new("RGB", (1, 1)))
 
     def replace_frame(self, frame):
+        from PIL import Image
+
+        staged = full_frame(self.image).with_suffix(".tmp")
+        frame.save(staged, format="JPEG", quality=90)
+        os.replace(staged, full_frame(self.image))
+        self.replace_preview(frame.resize(THUMBNAIL, Image.Resampling.BILINEAR))
+
+    def replace_preview(self, frame):
         staged = self.image.with_suffix(".tmp")
         frame.save(staged, format="PNG", compress_level=1)
         os.replace(staged, self.image)
@@ -187,7 +206,7 @@ class PhoneCamera:
         from PIL import Image
 
         # Width in RGB bytes is a multiple of GStreamer's four-byte row alignment.
-        frame_size = THUMBNAIL[0] * THUMBNAIL[1] * 3
+        frame_size = FRAME[0] * FRAME[1] * 3
         raw = bytearray()
         deadline = time.monotonic() + 5
         while not self.stop.is_set():
@@ -203,7 +222,7 @@ class PhoneCamera:
                 raise ValueError("the local video stream ended")
             raw.extend(chunk)
             if len(raw) == frame_size:
-                self.replace_frame(Image.frombytes("RGB", THUMBNAIL, bytes(raw)))
+                self.replace_frame(Image.frombytes("RGB", FRAME, bytes(raw)))
                 if self.stop.is_set():
                     return
                 self.retry_delay = 1

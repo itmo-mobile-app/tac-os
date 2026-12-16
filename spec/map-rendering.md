@@ -287,9 +287,10 @@ While the camera preview is live, the launcher runs the Analyzer
 `tacos_analyzer_tc`) with `observerId`, `cycles: 0` and
 `poseSource: "host"` (see
 [`analyzer-observation.md`](analyzer-observation.md#configured-loop)). The
-Analyzer analyzes the latest preview PNG once a second: the launcher sets
-`TACOS_VISION_IMAGE` to it, and an upload still requires the user's own
-`TACOS_VISION_ALLOW_UPLOAD=1`. The preview must be the USB phone's
+Analyzer analyzes the latest camera frame at its own pace: the launcher sets
+`TACOS_VISION_IMAGE` to a JPEG of the full 1280×720 frame from the phone, written next to the
+640×360 preview PNG and removed when the camera stops (#198). The preview alone is too small for a
+team bracelet. An upload still requires the user's own `TACOS_VISION_ALLOW_UPLOAD=1`. The preview must be the USB phone's
 v4l2loopback node `/dev/video42`, because the phone heading describes only
 that camera; other preview sources are rejected at launch. The Analyzer runs in
 its own process group, so stopping it also stops its vision helper. Each change

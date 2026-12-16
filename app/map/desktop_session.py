@@ -16,7 +16,7 @@ import tempfile
 
 from broker_link import BrokerLink
 from phone_position import live_phone_positions, open_phone_page
-from phone_camera import USB_SINK, PhoneCamera
+from phone_camera import USB_SINK, PhoneCamera, full_frame
 from team_profile import save_team
 from map_viewport import Viewport
 
@@ -486,7 +486,8 @@ class DesktopSession:
                         self.update_map()
                     if self.analyzer is not None:
                         live = self.camera_status == "live"
-                        self.analyzer.sync(live, self.camera_image, self.position)
+                        # The Analyzer uploads the full frame, not the window's preview (#198).
+                        self.analyzer.sync(live, full_frame(self.camera_image), self.position)
                     if self.phone_updates and self.phone is not None:
                         previous = self.position
                         self.position = self.phone_updates.pop()

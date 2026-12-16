@@ -209,7 +209,8 @@ radius in kilometers when available.
 The point is local to that window. In the desktop session, the operator can
 also open the phone camera as a tile over the map. The launcher manages
 the USB camera bridge and supplies the latest preview image through the
-existing local view channel. Map composes it with the background and its
+existing local view channel. The Analyzer uploads the full 1280×720 frame instead of the
+640×360 preview (#198). Map composes it with the background and its
 own position in one WM window. [Session setup](../testing/session-map.md)
 Under FR-24 and only with `--auto-background`, the launcher replaces the
 background when the live phone fix leaves it: it downloads a Yandex static map
@@ -256,7 +257,7 @@ computes the world coordinates and builds the `Observation`. Target Service assi
 to targets by team and distance, so no client chooses a `targetId`.
 
 ```text
-USB phone camera -> desktop launcher (latest preview PNG, phone position and camera heading)
+USB phone camera -> desktop launcher (preview PNG, full-frame JPEG, phone position and camera heading)
                          |
                          | consented still image
                          v

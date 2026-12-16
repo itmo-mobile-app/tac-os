@@ -16,7 +16,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app/map"))
 from desktop_session import DesktopSession, LocalBackground
-from phone_camera import PhoneCamera, identify_usb_camera, start_usb_bridge
+from phone_camera import PhoneCamera, full_frame, identify_usb_camera, start_usb_bridge
 
 
 class PhoneCameraTests(unittest.TestCase):
@@ -37,7 +37,7 @@ printf "%s\\n" "$@" > "$BRIDGE_ARGS"
 exec sleep 30""")
         self.executable("gst-launch-1.0", """
 echo "video $$" >> "$PIDS"
-dd if=/dev/zero bs=691200 count=1 2>/dev/null
+dd if=/dev/zero bs=2764800 count=1 2>/dev/null
 exec sleep 30""")
         self.executable("v4l2-ctl", """
 case "$3" in
@@ -110,7 +110,11 @@ esac""")
         self.assertEqual(camera.retry_delay, 1)
         with Image.open(image) as saved:
             self.assertEqual(saved.size, (640, 360))
+        # The Analyzer gets the full 1280x720 frame as a JPEG (#198).
+        with Image.open(full_frame(image)) as frame:
+            self.assertEqual((frame.format, frame.size), ("JPEG", (1280, 720)))
         camera.close()
+        self.assertFalse(full_frame(image).exists(), "a stopped camera left its full frame")
         self.assertFalse(camera.thread.is_alive())
         self.assert_reaped()
 
@@ -239,6 +243,7 @@ exec sleep 30""")
     def test_ending_stream_blanks_previous_frame_before_retry(self):
         image = self.directory / "preview.png"
         Image.new("RGB", (640, 360), "red").save(image)
+        Image.new("RGB", (1280, 720), "red").save(full_frame(image), format="JPEG")
         states = []
         camera = PhoneCamera("/dev/null", image, states.append)
         camera.capture()
@@ -246,6 +251,7 @@ exec sleep 30""")
         with Image.open(image) as saved:
             self.assertEqual(saved.size, (1, 1))
             self.assertEqual(saved.getpixel((0, 0)), (0, 0, 0))
+        self.assertFalse(full_frame(image).exists(), "the old full frame survived the stream's end")
 
 
 if __name__ == "__main__":
