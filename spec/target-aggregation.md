@@ -199,8 +199,8 @@ A persisted Target row does not prove delivery, so exactly-once publication is
 not guaranteed, including stale updates across crashes.
 
 The existing DBMS response limit (1 MiB per SELECT) bounds this recovery.
-Incompatible legacy schemas (including the layouts without `team` from before
-#187), invalid rows, observations of one `target_id` with different teams, a
+Incompatible legacy schemas (including the layouts without `team` from
+before #187), invalid rows, observations of one `target_id` with different teams, a
 Target whose team differs from its observations, partial nonempty schemas,
 oversized history and a clock behind persisted normalized times fail
 explicitly without deleting data. Use a new snapshot or agree on a migration.
