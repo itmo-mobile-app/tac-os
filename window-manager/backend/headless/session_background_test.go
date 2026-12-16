@@ -58,6 +58,35 @@ func TestSessionBackgroundTwoClients(t *testing.T) {
 		"red":  {"--map", input},
 		"blue": {"--image", imagePath, "--bounds", "1", "2", "-6", "-3"},
 	}
+	t.Run("same image in two simultaneous local clients", func(t *testing.T) {
+		// Keep both real VM/Runtime/WM paths open at once. Neither client
+		// needs Broker to select or render its independently saved background.
+		windows := make([]*window, 0, 2)
+		for _, team := range []string{"red", "blue"} {
+			args := []string{"-B", filepath.Join(root, "app/map/launch_session.py"),
+				"--client-dir", t.TempDir(), "--no-settings", "--team-color", team}
+			args = append(args, backgroundArgs[team]...)
+			w := openSessionWindow(t, "Session map - "+team, nil, nil, func(base string) *exec.Cmd {
+				return exec.Command(python, append(args, "--", vm, program, "--config", base)...)
+			})
+			windows = append(windows, w)
+		}
+		var first []byte
+		for index, w := range windows {
+			w.mu.Lock()
+			pixels := bytes.Clone(w.front.Pix)
+			visible := w.visible && !w.closed && w.front.Bounds() == expected.Bounds()
+			w.mu.Unlock()
+			if !visible || !bytes.Equal(pixels, expected.Pix) {
+				t.Fatalf("client %d did not render the supplied image", index)
+			}
+			if index == 0 {
+				first = pixels
+			} else if !bytes.Equal(first, pixels) {
+				t.Fatal("the two clients displayed different background pixels")
+			}
+		}
+	})
 	for _, view := range []struct {
 		team   string
 		args   []string

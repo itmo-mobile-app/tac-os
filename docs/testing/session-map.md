@@ -268,6 +268,11 @@ list receiver candidates visible in the guest when preparing hardware.
 
 ## Verify independent local profiles
 
+For the agreed local-background scope of #186, commands for two clients with
+the same permitted image/bounds and the targeted acceptance record are in
+[local-background-186.md](local-background-186.md). This adds no server upload
+or shared-session image enforcement.
+
 Install `xvfb`, `xauth`, `jwm`, `libxtst6` and `x11-utils`. The network test
 uses the local GStreamer test pattern and requires no camera hardware.
 Register the graphical checks with the SDL binary built above and verify
