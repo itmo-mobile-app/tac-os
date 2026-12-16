@@ -1,9 +1,11 @@
 package headless
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -14,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +96,9 @@ func TestSessionBackgroundTwoClients(t *testing.T) {
 	})
 	t.Run("settings clicks and view snapshots", func(t *testing.T) {
 		settingsWindow(t, root, vm, program)
+	})
+	t.Run("tactical marks and Broker exchange", func(t *testing.T) {
+		tacticalMarksWindow(t, root, vm, program)
 	})
 }
 
@@ -373,12 +379,6 @@ func settingsWindow(t *testing.T, root, vm, program string) {
 		if outside {
 			drawImage(filepath.Join(assets, "view-outside.png"), 460, 643, 292, 22)
 		}
-		if _, ok := snapshot["headingDeg"]; ok {
-			drawImage(filepath.Join(assets, "compass.png"), 628, 643, 132, 22)
-			for col, digit := range "027" {
-				drawImage(filepath.Join(assets, string(digit)+".png"), 695+12*col, 646, 12, 16)
-			}
-		}
 		drawImage(filepath.Join(assets, "settings-gear.png"), 12, 12, 44, 44)
 		waitMapBroker(t, "snapshot "+label, func() bool {
 			w.mu.Lock()
@@ -436,6 +436,7 @@ func settingsWindow(t *testing.T, root, vm, program string) {
 	delete(snapshot, "settingsPanel")
 	update()
 	checkView("view-phone", 480, 320, 7, false)
+	// Map draws no compass: a heading in the view changes nothing.
 	snapshot["status"], snapshot["accuracyX"], snapshot["accuracyY"], snapshot["headingDeg"] = "fix", 86, 57, 27
 	update()
 	checkView("phone-fix", 480, 320, 7, false)
@@ -454,4 +455,175 @@ func settingsWindow(t *testing.T, root, vm, program string) {
 	snapshot["status"] = "stopped"
 	update()
 	checkView("phone-stopped", -1, -1, -1, false)
+}
+
+// tacticalMarksWindow drives the desktop Map as a Tactical App client (#187): an Analyzer
+// Observation arrives over IPC and appears at once, is published while the Broker link is
+// open, and an aggregated Target from `targets.updated` appears at its own position. The fill
+// shows the team relative to the own red team: green, red, or gray for unknown.
+func tacticalMarksWindow(t *testing.T, root, vm, program string) {
+	t.Helper()
+	assets := filepath.Join(root, "app/map/assets/map-ui")
+	path := filepath.Join(t.TempDir(), "map.png")
+	writeBackgroundPNG(t, path)
+	view := map[string]any{"image": path, "latMin": 1, "latMax": 2, "lonMin": -6, "lonMax": -3,
+		"status": "background", "teamColor": "red"}
+	encode := func() []byte {
+		packet, err := json.Marshal(view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packet
+	}
+	// A short socket path stays within the Unix limit wherever TMPDIR points.
+	socketDir, err := os.MkdirTemp("/tmp", "tac-ipc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	ipc := filepath.Join(socketDir, "ipc.sock")
+	app := map[string]any{"teamColor": "red", "settingsAssets": assets, "initialView": string(encode()),
+		"tacticalMarks": "on"}
+	host, stdin := sessionHostChannel(t)
+	w := openSessionWindow(t, "Session map", app, nil, func(config string) *exec.Cmd {
+		data, err := os.ReadFile(config)
+		var launch map[string]any
+		if err == nil {
+			err = json.Unmarshal(data, &launch)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		launch["ipcSocket"] = ipc
+		if data, err = json.Marshal(launch); err != nil || os.WriteFile(config, data, 0600) != nil {
+			t.Fatal("cannot add the IPC socket to the Map launch config")
+		}
+		cmd := exec.Command(vm, program, "--config", config)
+		cmd.Stdin = stdin
+		return cmd
+	})
+	pixel := func(x, y int) color.RGBA {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.front.RGBAAt(x, y)
+	}
+	observe := func(team string, latitude, longitude float64) {
+		t.Helper()
+		message, err := json.Marshal(map[string]any{"type": "OBSERVATION", "observerId": "phone-A",
+			"team": team, "latitude": latitude, "longitude": longitude,
+			"confidence": 0.5, "timestamp": time.Now().UnixMilli()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := net.Dial("unix", ipc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write(append(message, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	localRing := color.RGBA{R: 52, G: 124, B: 170, A: 255}
+	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	// The fill blended over its opaque ring, 8 pixels right of the center.
+	fill := func(ring color.RGBA, c backend.Color) color.RGBA {
+		oracle := &window{back: image.NewRGBA(image.Rect(0, 0, 32, 32))}
+		if oracle.DrawCircle(16, 16, 13, backend.Color{R: ring.R, G: ring.G, B: ring.B, A: 255}) != nil ||
+			oracle.DrawCircle(16, 16, 10, c) != nil {
+			t.Fatal("cannot draw the expected mark")
+		}
+		return oracle.back.RGBAAt(16+8, 16)
+	}
+	// Confidence 0.5 and probability 0.8 give the alphas 159 and 217.
+	teammate := backend.Color{R: 42, G: 148, B: 88, A: 159}
+	opponent := backend.Color{R: 196, G: 72, B: 48, A: 159}
+	unknown := backend.Color{R: 128, G: 128, B: 128, A: 217}
+
+	// The local Observation is drawn before any Broker exists: (1.5, -4.5) is the center.
+	observe("red", 1.5, -4.5)
+	waitMapBroker(t, "local Observation mark", func() bool { return pixel(480+12, 320) == localRing })
+	if got, want := pixel(480+8, 320), fill(localRing, teammate); got != want {
+		t.Fatalf("own team fill %v, want %v", got, want)
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	session := "0123456789abcdef01234567"
+	view["brokerSession"], view["brokerHost"] = session, "127.0.0.1"
+	view["brokerPort"], view["brokerProbe"] = listener.Addr().(*net.TCPAddr).Port, 1
+	if _, err := host.Write(encode()); err != nil {
+		t.Fatal(err)
+	}
+	_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second))
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+	lines := bufio.NewReader(conn)
+	expect := func(want string) string {
+		t.Helper()
+		line, err := lines.ReadString('\n')
+		if err != nil || !strings.HasPrefix(line, want) {
+			t.Fatalf("Broker received %q (%v), want prefix %q", line, err, want)
+		}
+		return strings.TrimSuffix(strings.TrimPrefix(line, want), "\n")
+	}
+	expect("SUB health.map." + session + "\n")
+	expect("SUB targets.updated\n")
+	expect("PUB health.map." + session + ` {"seq":1}` + "\n")
+
+	// While the link is open, each new Observation is published with exactly six fields.
+	observe("blue", 1.75, -5.25)
+	var published map[string]any
+	if err := json.Unmarshal([]byte(expect("PUB observations ")), &published); err != nil {
+		t.Fatal(err)
+	}
+	if len(published) != 6 || published["team"] != "blue" || published["observerId"] != "phone-A" ||
+		published["latitude"] != 1.75 || published["longitude"] != -5.25 || published["confidence"] != 0.5 {
+		t.Fatalf("unexpected published Observation %v", published)
+	}
+	waitMapBroker(t, "second local mark", func() bool { return pixel(240+12, 160) == localRing })
+	if got, want := pixel(240+8, 160), fill(localRing, opponent); got != want {
+		t.Fatalf("opponent fill %v, want %v", got, want)
+	}
+
+	// An aggregated Target of an unknown team is drawn gray with a white ring at (1.25, -3.75).
+	target := fmt.Sprintf(`{"targetId":"phone-B:1","team":"unknown","latitude":1.25,"longitude":-3.75,"probability":0.8,"lastSeenAt":%d}`,
+		time.Now().UnixMilli())
+	if _, err := fmt.Fprintf(conn, "MSG targets.updated %s\n", target); err != nil {
+		t.Fatal(err)
+	}
+	waitMapBroker(t, "aggregated Target mark", func() bool { return pixel(720+12, 480) == white })
+	if got, want := pixel(720+8, 480), fill(white, unknown); got != want {
+		t.Fatalf("unknown team fill %v, want %v", got, want)
+	}
+	if pixel(480+12, 320) != localRing {
+		t.Fatal("a Target of another team must not clear the local mark")
+	}
+
+	// A newer blue Target 56 km south of the blue local mark is another player: the mark stays.
+	target = fmt.Sprintf(`{"targetId":"phone-C:1","team":"blue","latitude":1.25,"longitude":-5.25,"probability":0.8,"lastSeenAt":%d}`,
+		time.Now().UnixMilli())
+	if _, err := fmt.Fprintf(conn, "MSG targets.updated %s\n", target); err != nil {
+		t.Fatal(err)
+	}
+	waitMapBroker(t, "far same-team Target mark", func() bool { return pixel(240+12, 480) == white })
+	if pixel(240+12, 160) != localRing {
+		t.Fatal("a far Target of the same team must not clear the local mark")
+	}
+
+	// A newer Target of the same team at the local position replaces the local evidence, which
+	// would be drawn on top.
+	target = fmt.Sprintf(`{"targetId":"phone-B:2","team":"red","latitude":1.5,"longitude":-4.5,"probability":0.6,"lastSeenAt":%d}`,
+		time.Now().UnixMilli())
+	if _, err := fmt.Fprintf(conn, "MSG targets.updated %s\n", target); err != nil {
+		t.Fatal(err)
+	}
+	waitMapBroker(t, "Target replacing the local mark", func() bool { return pixel(480+12, 320) == white })
 }

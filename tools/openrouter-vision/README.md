@@ -48,12 +48,17 @@ Do **not** put real keys in this README, screenshots, test logs or issues.
 Possible sanitized output:
 
 ```json
-{"status":"present","bbox":{"x":0.1,"y":0.2,"w":0.3,"h":0.4}}
+{"status":"present","bbox":{"x":0.1,"y":0.2,"w":0.3,"h":0.4},"teamColor":"red"}
 ```
 
 This is a **format example, not a real model result**. The application
 accepts only `present`, `absent` or `uncertain`. Bounding box values
 are normalized to the image and can be `null` even for `present`.
+`teamColor` (#187) is `red` or `blue` when the person wears a team bracelet
+or armband of that color, and `null` when no band is visible, its color or
+owner is unclear, or the status is not `present`. The prompt tells the
+model to ignore clothing and objects of those colors. A reply without the
+key or with another value is rejected.
 
 On error it exits nonzero and prints a sanitized error. It does not echo
 the image, raw model reply, authentication token, or detailed provider error.
@@ -75,7 +80,8 @@ test -z "$(gofmt -l .)"
 
 Tests use `httptest` and a generated two-pixel PNG. They check request
 shape, exact image bytes, general-vs-NVIDIA model settings, the prompt for
-ordinary people in casual clothes, success/negative result decoding, empty
+ordinary people in casual clothes and team bands, success/negative result
+decoding, team color validation, empty
 completions, malformed responses, 401/402/429, timeouts and upload consent. **Passing
 these tests does not prove any real model can detect a player.** A verified
 image test needs the approved external image set and an API key.
@@ -83,17 +89,19 @@ image test needs the approved external image set and an API key.
 ## Evaluation and handoff to the Analyzer
 
 See [integration and verification](../../docs/vision/openrouter-integration.md)
-for the result schema, test matrix, separation from ArUco and failure handling.
+for the result schema, test matrix, the boundary with the Analyzer and failure handling.
 
 OpenRouter references: [Chat Completions API](https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request)
 and [multimodal image tutorial](https://openrouter.ai/blog/tutorials/send-image-to-llm/)
 
 ## Safety and current limits
 
-- The code never sends ArUco `id`, `distance`, player identity or GPS to a
-  model. It requests **only** visible-person presence and optional image region.
-- No camera capture is implemented. The operator selects a **still image**.
-  Frame ownership and synchronized detection need approval under #141/#142.
+- The code never sends player identity, distance or GPS to a model. It
+  requests **only** visible-person presence, an optional image region and the
+  color of a visible team band.
+- No camera capture is implemented. The helper sends the **still image** it
+  is given; in the desktop session the Map launcher selects the latest frame
+  of the USB phone camera ([tactical marks](../../spec/map-rendering.md#tactical-marks-in-the-desktop-map)).
 - The `.tc` ABI belongs to Runtime. This helper processes one still image per invocation.
 
 ## Committed real-image test fixtures

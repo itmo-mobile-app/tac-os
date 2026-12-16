@@ -18,14 +18,14 @@
 <main>
   <div id="port"></div>
   <h1>Live phone position</h1>
-  <p>Show this phone's location and optional compass in your Map window over USB. Keep this page visible while sharing.</p>
+  <p>Share this phone's location and camera direction with your Map window over USB. Keep this page visible while sharing.</p>
   <p><label><input id="awake" type="checkbox">Keep screen on while sharing</label></p>
   <p id="awakeInfo" role="status" hidden></p>
   <button id="start" type="button">Start sharing</button>
   <button id="stop" type="button" disabled>Stop sharing</button>
   <p id="status" role="status" aria-live="polite"></p>
   <p id="compass" hidden></p>
-  <p>Hold the phone flat, screen up. The compass shows the direction of the top edge.</p>
+  <p>Hold the phone upright with the rear camera facing the scene. The compass shows the direction the rear camera faces.</p>
 </main>
 <script>
   const start = document.getElementById("start");
@@ -114,10 +114,22 @@
     });
   }
 
+  // Bearing of the rear camera axis (the device -z axis) in whole degrees clockwise from north,
+  // from absolute W3C Z-X'-Y'' angles. Null when the camera looks more than 30 degrees up or down.
+  function cameraAzimuth(alpha, beta, gamma) {
+    const rad = Math.PI / 180;
+    const [a, b, g] = [alpha * rad, beta * rad, gamma * rad];
+    const east = -Math.cos(a) * Math.sin(g) - Math.sin(a) * Math.sin(b) * Math.cos(g);
+    const north = -Math.sin(a) * Math.sin(g) + Math.cos(a) * Math.sin(b) * Math.cos(g);
+    const up = -Math.cos(b) * Math.cos(g);
+    if (Math.abs(up) > 0.5) return null;
+    return Math.round(Math.atan2(east, north) / rad + 360) % 360;
+  }
+
   function orientation({absolute, alpha, beta, gamma}) {
     if (absolute !== true || ![alpha, beta, gamma].every(Number.isFinite) || alpha < 0 || alpha >= 360) return;
-    sample = Math.abs(beta) <= 15 && Math.abs(gamma) <= 15
-      ? {degrees: Math.round(360 - alpha) % 360, time: Date.now()} : null;
+    const degrees = cameraAzimuth(alpha, beta, gamma);
+    sample = degrees === null ? null : {degrees, time: Date.now()};
   }
 
   function currentHeading() {

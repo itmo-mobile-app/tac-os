@@ -69,8 +69,10 @@ func TestVisionRequestAndResult(t *testing.T) {
 		if parts[0].Type != "text" ||
 			!strings.Contains(parts[0].Text, "casual clothes") ||
 			!strings.Contains(parts[0].Text, "visible marker") ||
-			!strings.Contains(parts[0].Text, "Do not guess an ArUco marker ID") {
-			t.Errorf("expected casual-clothes detection prompt without identity guessing")
+			!strings.Contains(parts[0].Text, "Do not guess a person's identity") ||
+			!strings.Contains(parts[0].Text, "bracelet or armband") ||
+			!strings.Contains(parts[0].Text, "Ignore red or\nblue clothing") {
+			t.Errorf("expected casual-clothes detection and bracelet prompt without identity guessing")
 		}
 		if parts[1].Type != "image_url" {
 			t.Errorf("expected image_url")
@@ -85,7 +87,7 @@ func TestVisionRequestAndResult(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"status\":\"present\",\"bbox\":{\"x\":0.1,\"y\":0.2,\"w\":0.3,\"h\":0.4}}"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"status\":\"present\",\"bbox\":{\"x\":0.1,\"y\":0.2,\"w\":0.3,\"h\":0.4},\"teamColor\":\"blue\"}"}}]}`))
 	}))
 	defer server.Close()
 
@@ -94,7 +96,8 @@ func TestVisionRequestAndResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if called.Load() != 1 || got.Status != "present" || got.BBox == nil || got.BBox.W != 0.3 {
+	if called.Load() != 1 || got.Status != "present" || got.BBox == nil || got.BBox.W != 0.3 ||
+		got.TeamColor == nil || *got.TeamColor != "blue" {
 		t.Fatalf("unexpected result: %#v; calls=%d", got, called.Load())
 	}
 }
@@ -122,12 +125,12 @@ func TestNvidiaFreeVisionRequestProfile(t *testing.T) {
 			t.Errorf("incorrect free NVIDIA vision settings: %+v", request)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"status\":\"present\",\"bbox\":null}"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"status\":\"present\",\"bbox\":null,\"teamColor\":null}"}}]}`))
 	}))
 	defer server.Close()
 	got, err := recognize(context.Background(), server.Client(), server.URL,
 		"test-key", "nvidia/nemotron-3.5-super-vl:free", "image/png", testPNG(t))
-	if err != nil || got.Status != "present" || got.BBox != nil || calls.Load() != 1 {
+	if err != nil || got.Status != "present" || got.BBox != nil || got.TeamColor != nil || calls.Load() != 1 {
 		t.Fatalf("free NVIDIA request failed: result=%+v, err=%v, calls=%d", got, err, calls.Load())
 	}
 }
@@ -152,20 +155,31 @@ func TestModelResultValidation(t *testing.T) {
 		raw  string
 		ok   bool
 	}{
-		{"no-player", `{"status":"absent","bbox":null}`, true},
-		{"missing-bbox", `{"status":"absent"}`, false},
-		{"missing-bbox-coordinate", `{"status":"present","bbox":{"x":0.2,"y":0.2,"w":0.5}}`, false},
-		{"null-bbox-coordinate", `{"status":"present","bbox":{"x":null,"y":0.2,"w":0.5,"h":0.4}}`, false},
-		{"uncertain", `{"status":"uncertain","bbox":null}`, true},
-		{"present-without-localization", `{"status":"present","bbox":null}`, true},
-		{"valid-bbox", `{"status":"present","bbox":{"x":0,"y":0,"w":1,"h":1}}`, true},
-		{"unknown-status", `{"status":"enemy","bbox":null}`, false},
-		{"unknown-field", `{"status":"present","bbox":null,"targetId":"17"}`, false},
-		{"bbox-when-absent", `{"status":"absent","bbox":{"x":0,"y":0,"w":1,"h":1}}`, false},
-		{"overflow", `{"status":"present","bbox":{"x":0.9,"y":0.1,"w":0.4,"h":0.3}}`, false},
-		{"zero-width", `{"status":"present","bbox":{"x":0.2,"y":0.2,"w":0,"h":0.3}}`, false},
-		{"markdown-fence", "```json\n" + `{"status":"absent","bbox":null}` + "\n```", false},
-		{"extra-object", `{"status":"absent","bbox":null}{}`, false},
+		{"no-player", `{"status":"absent","bbox":null,"teamColor":null}`, true},
+		{"missing-bbox", `{"status":"absent","teamColor":null}`, false},
+		{"missing-team-color", `{"status":"absent","bbox":null}`, false},
+		{"missing-bbox-coordinate", `{"status":"present","bbox":{"x":0.2,"y":0.2,"w":0.5},"teamColor":null}`, false},
+		{"null-bbox-coordinate", `{"status":"present","bbox":{"x":null,"y":0.2,"w":0.5,"h":0.4},"teamColor":null}`, false},
+		{"uncertain", `{"status":"uncertain","bbox":null,"teamColor":null}`, true},
+		{"present-without-localization", `{"status":"present","bbox":null,"teamColor":null}`, true},
+		{"valid-bbox", `{"status":"present","bbox":{"x":0,"y":0,"w":1,"h":1},"teamColor":null}`, true},
+		{"red-bracelet", `{"status":"present","bbox":{"x":0,"y":0,"w":1,"h":1},"teamColor":"red"}`, true},
+		{"blue-bracelet-unlocalized", `{"status":"present","bbox":null,"teamColor":"blue"}`, true},
+		{"unknown-team-color", `{"status":"present","bbox":null,"teamColor":"green"}`, false},
+		{"team-color-case", `{"status":"present","bbox":null,"teamColor":"Red"}`, false},
+		{"team-color-number", `{"status":"present","bbox":null,"teamColor":1}`, false},
+		{"team-color-when-absent", `{"status":"absent","bbox":null,"teamColor":"red"}`, false},
+		{"team-color-when-uncertain", `{"status":"uncertain","bbox":null,"teamColor":"blue"}`, false},
+		{"unknown-status", `{"status":"enemy","bbox":null,"teamColor":null}`, false},
+		{"unknown-field", `{"status":"present","bbox":null,"teamColor":null,"targetId":"17"}`, false},
+		{"case-variant-status", `{"status":"absent","bbox":null,"teamColor":null,"Status":"present"}`, false},
+		{"case-variant-team-color", `{"status":"present","bbox":null,"teamColor":null,"TeamColor":"red"}`, false},
+		{"case-variant-bbox-coordinate", `{"status":"present","bbox":{"x":0,"y":0,"w":0.5,"h":0.5,"W":1},"teamColor":null}`, false},
+		{"bbox-when-absent", `{"status":"absent","bbox":{"x":0,"y":0,"w":1,"h":1},"teamColor":null}`, false},
+		{"overflow", `{"status":"present","bbox":{"x":0.9,"y":0.1,"w":0.4,"h":0.3},"teamColor":null}`, false},
+		{"zero-width", `{"status":"present","bbox":{"x":0.2,"y":0.2,"w":0,"h":0.3},"teamColor":null}`, false},
+		{"markdown-fence", "```json\n" + `{"status":"absent","bbox":null,"teamColor":null}` + "\n```", false},
+		{"extra-object", `{"status":"absent","bbox":null,"teamColor":null}{}`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,5 +265,28 @@ func TestConsentAndLocalImageValidation(t *testing.T) {
 	}
 	if _, _, err := loadImage(path); err != nil {
 		t.Fatalf("valid PNG rejected: %v", err)
+	}
+}
+
+func TestResultEncodingKeepsAllKeys(t *testing.T) {
+	red := "red"
+	cases := []struct {
+		value result
+		want  string
+	}{
+		{result{Status: "absent"}, `{"status":"absent","bbox":null,"teamColor":null}`},
+		{result{Status: "present", TeamColor: &red}, `{"status":"present","bbox":null,"teamColor":"red"}`},
+	}
+	for _, tc := range cases {
+		var out bytes.Buffer
+		if err := json.NewEncoder(&out).Encode(tc.value); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(out.String()); got != tc.want {
+			t.Fatalf("encoded %s, want %s", got, tc.want)
+		}
+		if _, err := parseResult(out.String()); err != nil {
+			t.Fatalf("helper output is not accepted by its own parser: %v", err)
+		}
 	}
 }

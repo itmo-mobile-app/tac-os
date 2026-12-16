@@ -18,7 +18,7 @@ import time
 HERE = Path(__file__).resolve().parent
 SOCKET = Path("/tmp/tac-os-analyzer-map.sock")
 EXPECTED_FIELDS = {
-    "type", "targetId", "observerId", "latitude", "longitude", "confidence", "timestamp"
+    "type", "observerId", "team", "latitude", "longitude", "confidence", "timestamp"
 }
 
 
@@ -56,20 +56,18 @@ def run_program(tacvm, bytecode, timeout=8):
 
 def validate_messages(stdout):
     messages = [json.loads(line) for line in stdout.splitlines()]
-    assert len(messages) == 4, f"expected 4 actual IPC messages, got {messages}"
-    assert [m["targetId"] for m in messages] == ["17", "17", "23", "23"]
-    assert [m["observerId"] for m in messages] == [
-        "device-1", "device-2", "device-2", "device-3"
-    ]
+    assert len(messages) == 3, f"expected 3 actual IPC messages, got {messages}"
+    assert [m["team"] for m in messages] == ["red", "unknown", "blue"]
+    assert [m["observerId"] for m in messages] == ["device-1", "device-2", "device-3"]
     assert [m["timestamp"] for m in messages] == [
-        1800000000100, 9007199254740993, 9007199254740993, 1800000000101
+        1800000000100, 9007199254740993, 1800000000101
     ]
     assert all(type(m["timestamp"]) is int for m in messages)
+    # The center-east and right-of-center-heading-wraps vectors.
     expected = [
-        (59.9505, 30.311179595644, 0.642857142857),
-        (59.950528750901, 30.311002506833, 0.797872340426),
-        (59.950548640648, 30.310967687161, 0.732899022801),
-        (59.950548640648, 30.310967687161, 0.732899022801),
+        (59.9505, 30.311193791811, 0.628659292914),
+        (59.95054105844, 30.311018611278, 0.75804480316),
+        (59.95054105844, 30.311018611278, 0.75804480316),
     ]
     for observation, (lat, lon, confidence) in zip(messages, expected):
         assert set(observation) == EXPECTED_FIELDS, observation
@@ -128,7 +126,7 @@ def main():
         assert not os.path.lexists(SOCKET), (
             "Map must remove its IPC socket file after normal shutdown"
         )
-    print("analyzer_tc_ipc_e2e passed: 0/1/2, invalid skip, unavailable Map")
+    print("analyzer_tc_ipc_e2e passed: absent, three people, no box, unavailable Map")
 
 
 if __name__ == "__main__":

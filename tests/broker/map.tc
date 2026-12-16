@@ -8,7 +8,7 @@ fun main() {
         runtime.log("subscribe failed");
         return;
     }
-    let observation = "{\"targetId\":\"17\",\"observerId\":\"fixture\",\"latitude\":0.5,\"longitude\":0.25,\"confidence\":0.8,\"timestamp\":1800000000000}";
+    let observation = "{\"observerId\":\"fixture\",\"team\":\"red\",\"latitude\":0.5,\"longitude\":0.25,\"confidence\":0.8,\"timestamp\":1800000000000}";
     if (broker.publish("observations", observation) != 0) {
         runtime.log("publish failed");
         return;

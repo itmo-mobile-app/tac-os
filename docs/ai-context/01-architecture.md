@@ -103,9 +103,8 @@ The Runtime may be linked into the VM executable and does not need to run as a s
 - On every Pull Request, CI builds the Compiler with Gradle, builds the VM and the Runtime with
   AddressSanitizer and UndefinedBehaviorSanitizer (these sanitizers apply only to the C++ code), and runs
   CTest. CI also checks Go formatting, runs `go vet`, and tests the DBMS with the Go race detector.
-- The marker detector is written in Go (a separate module, built with `go build`) and uses OpenCV through
-  gocv, so building it needs cgo, OpenCV and `pkg-config`; the gocv version must match the OpenCV version.
-  Its packages that do not use OpenCV are built and tested with plain `go test`.
+- The vision helper `tools/openrouter-vision` is a standalone Go CLI built with plain `go build`;
+  Runtime runs it once per analyzed frame.
 
 ## Client application
 
@@ -125,11 +124,13 @@ Each process runs its own VM instance.
 
 Responsible for:
 
-- requesting marker detections through the Runtime Camera API (not accessing detector IPC directly);
-- deriving observation confidence using the policy proposed in `spec/analyzer-observation.md` (pending review);
-- reading device position and orientation through Runtime APIs;
+- requesting AI recognition of the latest authorized camera frame through the Runtime vision API,
+  at most once per second;
+- deriving the camera-relative angle and distance from the player's image box, and observation
+  confidence, using `spec/analyzer-observation.md`;
+- reading device position and camera heading through Runtime APIs or the desktop launcher;
 - calculating target coordinates;
-- creating an `Observation`;
+- creating an `Observation` with the team from the bracelet color;
 - sending local results to the Map process through IPC.
 
 ### Map process
@@ -138,7 +139,7 @@ Responsible for:
 
 - displaying the application UI;
 - displaying a simple 2D tactical map;
-- displaying local and remote targets;
+- displaying local and remote targets, colored by team relative to the operator's own team;
 - displaying target probability;
 - receiving local observations from Analyzer through IPC;
 - receiving aggregated target updates from the central system.
@@ -155,15 +156,24 @@ same window and display mode. The local profile stores the team color
 selected on first use. Mouse navigation changes only the visible area.
 The launcher supplies the visible bounds and scaled image rectangle to
 Map. Map projects the operator's position and displays the phone's
-accuracy area and optional compass. Neither sensor is shared with the
-central node. [Map client behavior](../../app/map/tc/CLIENT.md)
+accuracy area. The phone's camera heading goes only to the Analyzer; Map
+draws no compass. Neither sensor is shared with the central node. [Map client behavior](../../app/map/tc/CLIENT.md)
+
+With `--observer-id` (#187) the launcher also runs the Analyzer while the camera
+preview is live and forwards the phone position and rear-camera bearing to it.
+Analyzer sends its Observations to this Map over the usual IPC socket. Map shows
+them and publishes them through its Broker session, and shows Targets from
+`targets.updated`. Only these Observations leave the client; the raw sensor
+values and images stay local, apart from the consented still-image upload to
+the vision provider. [Tactical marks](../../spec/map-rendering.md#tactical-marks-in-the-desktop-map)
 
 Desktop network settings are optional and local to each profile. The launcher
 stores the Broker endpoint and whether to connect, and schedules retries.
 Map uses the existing Runtime TCP client to check message delivery through
 the Broker. Its health messages contain a sequence number only. Connection
 status appears in the footer and settings. The check is independent of
-the configured client's domain subscriptions.
+the configured client's domain subscriptions; with `--observer-id` the same
+session also carries the tactical marks.
 [Desktop connection contract](../../spec/map-rendering.md#desktop-broker-connection)
 
 ### Map prototype for Sprint 1
@@ -226,94 +236,41 @@ and manual Linux SDL2 steps. This increment does not implement #109 or any Runti
 ## AI target recognition requirement
 
 An October 2026 instructor update requires a demonstration of AI-based visual
-recognition of players/targets from camera imagery. Existing ArUco recognition
-alone is insufficient for that demonstration. OpenRouter is the documented
+recognition of players/targets from camera imagery. OpenRouter is the documented
 demonstration exception to NFR-1/C-8. Runtime invokes the standalone Go helper
 with an authorized still image, and `.tc` receives the validated result through
-the proposed [#141 interface](../../spec/runtime-api.md#still-image-vision-api-141-proposed-for-owner-review).
+the approved [#141 interface](../../spec/runtime-api.md#still-image-vision-api-141-approved).
+See the open questions document and `docs/requirements.md` (C-13, FR-2, NFR-1).
 
-This addition does not change the existing approved private detector protocol,
-`camera.detectMarkers()` ABI, `Observation` fields or the division of
-responsibility: the Go/OpenCV helper extracts marker IDs and geometry; Analyzer
-owns world-coordinate calculation; Map shows results; Target Service aggregates.
-The model provides presence and an optional image region. Live frame ownership
-and synchronization with ArUco remain open. See the open questions document
-and `docs/requirements.md` (C-13, FR-2, NFR-1).
+## Player recognition
 
-## Marker recognition
-
-**Architecture decision for #34:** `camera.detectMarkers()` is the public Runtime API for the Analyzer,
-while the marker detector is a private implementation detail of that API. The detector runs as
-a helper Linux process in Go because camera-frame processing does not belong in `.tc` bytecode.
-It is not an independently exposed application service.
-
-The two Tactical App processes remain Analyzer and Map, each running `.tc` on its own VM. The
-detector is an additional internal helper process, not a replacement for Analyzer.
+**Architecture decision for #187:** the ArUco marker detector of #34 is removed. The AI model
+recognizes a player on the operator's camera frame, and the color of the player's bracelet gives
+the team, not the identity. The model supplies presence, the player's image box and the color.
+Analyzer turns the box into a camera-relative angle and distance with a pinhole camera model,
+computes the world coordinates and builds the `Observation`. Target Service assigns observations
+to targets by team and distance, so no client chooses a `targetId`.
 
 ```text
-Linux camera -> Marker Detector (Go + OpenCV)
+USB phone camera -> desktop launcher (latest preview PNG, phone position and camera heading)
                          |
-                         | compact detections over private Unix-domain socket
+                         | consented still image
                          v
-            Runtime Camera API (C++)
+            Runtime vision API (C++) -> openrouter-vision helper -> OpenRouter
                          |
-                         | camera.detectMarkers() (conceptual call)
+                         | vision.status / vision.bbox / vision.teamColor
                          v
-                  Analyzer (.tc / VM)
+                  Analyzer (.tc / VM), at most one frame per second
                          |
-                         | computes coordinates and builds Observation
+                         | computes coordinates, team and confidence; builds Observation
                          v
                   Map (.tc / VM) via application IPC
 ```
 
-The Analyzer calls `camera.detectMarkers()` through the normal VM-to-Runtime call mechanism. Runtime
-owns local IPC to the detector and presents its results without exposing its process or OpenCV
-types to `.tc` code. The detector handles camera capture, ArUco identification, and relative
-angle/distance estimation; raw camera frames are not passed over this IPC channel.
-
-Runtime starts one private Go helper lazily and reuses a persistent Unix-domain socket
-connection. The initial protocol is newline-delimited JSON: `{"command":"DETECT"}`
-requests one frame, and responses contain either an array of detections or
-an explicit error. Runtime uses a bounded startup/request timeout and owns
-helper shutdown; the initial implementation has no automatic retry.
-See `spec/camera-detector-protocol.md` for the exact wire format and lifecycle.
-
-At the VM boundary, `camera.detectMarkers()` initially returns a `String` containing
-only the JSON detection array (or reports a Runtime error). This temporary
-representation works with the current String-capable ABI; a typed `Detection[]`
-result awaits later `Float`/collection support. No raw frames cross the IPC
-boundary. This decision does not change Analyzer-to-Map IPC in `spec/ipc.md`.
-
-The Analyzer retains application logic: it obtains device position and orientation, interprets
-team affiliation, computes global target coordinates, builds `Observation` records, and sends
-them to Map. The detector does not know about geolocation, `Observation`, Map, Broker, or
-target aggregation.
-
-For each visible game marker the detector returns a logical detection with these fields:
-
-| Field | Type | Notes |
-| --- | --- | --- |
-| `id` | Int | Marker id, see "Marker format" |
-| `relativeAngle` | Float | Degrees; `0` is the center of the frame, positive is to the right |
-| `distance` | Float | Meters from the camera to the marker center |
-
-The detector prototype does not supply `confidence`; the policy for
-`Observation.confidence` remains open. The initial VM representation for
-detections is JSON in a `String`, as specified above. Native `Float` values,
-typed collections and an appropriate final `Detection[]` ABI are deferred.
-
-### Marker format
-
-- ArUco markers, dictionary `DICT_4X4_100`.
-- 6 teams with 12 players each: `id = team * 12 + player`, team `0..5`, player `0..11`, so valid ids are
-  `0..71`. Markers with other ids are ignored.
-- `targetId` of a `Detection` and an `Observation` is the marker `id` as a decimal string.
-
-### Implementation
-
-The detector uses the ArUco detector of OpenCV. The distance is estimated from the four corners of the
-square marker of known physical size, assuming a pinhole camera. The marker size and the camera parameters
-are detector configuration.
+The phone heading describes only the phone's camera, so the Analyzer accepts only that camera.
+The heading is used for the calculation only; Map draws no compass. The geometry, validation and
+constants are in `spec/analyzer-observation.md`; the assignment to targets is in
+`spec/target-aggregation.md`.
 
 ## IPC
 
@@ -337,7 +294,6 @@ The Analyzer-to-Map contract is a Unix-domain stream socket carrying
 newline-delimited JSON `OBSERVATION` messages with completed geographic
 coordinates. Map forwards their six domain fields to Broker without the
 IPC `type` envelope. See `spec/ipc.md` and `spec/data-model.md`.
-The private Go detector-to-Runtime IPC is a separate interface.
 
 ## Threads
 

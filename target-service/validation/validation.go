@@ -14,8 +14,8 @@ import (
 
 // Observation matches the six fields of spec/data-model.md.
 type Observation struct {
-	TargetID   string  `json:"targetId"`
 	ObserverID string  `json:"observerId"`
+	Team       string  `json:"team"`
 	Latitude   float64 `json:"latitude"`
 	Longitude  float64 `json:"longitude"`
 	Confidence float64 `json:"confidence"`
@@ -36,7 +36,7 @@ func ParseObservation(data []byte) (Observation, error) {
 	}
 	seen := map[string]bool{}
 	raw := map[string]json.RawMessage{}
-	allowed := map[string]bool{"targetId": true, "observerId": true, "latitude": true, "longitude": true, "confidence": true, "timestamp": true}
+	allowed := map[string]bool{"observerId": true, "team": true, "latitude": true, "longitude": true, "confidence": true, "timestamp": true}
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
@@ -75,8 +75,15 @@ func ParseObservation(data []byte) (Observation, error) {
 	if err := json.Unmarshal(data, &o); err != nil {
 		return zero, err
 	}
-	if strings.TrimSpace(o.TargetID) == "" || strings.TrimSpace(o.ObserverID) == "" {
-		return zero, errors.New("empty identifier")
+	if strings.TrimSpace(o.ObserverID) == "" {
+		return zero, errors.New("empty observerId")
+	}
+	// spec/data-model.md: the server id observerId:timestamp[:n] then fits 128 bytes.
+	if len(o.ObserverID) > 64 {
+		return zero, errors.New("observerId longer than 64 bytes")
+	}
+	if o.Team != "red" && o.Team != "blue" && o.Team != "unknown" {
+		return zero, fmt.Errorf("invalid team %q", o.Team)
 	}
 	if !finite(o.Latitude) || o.Latitude < -90 || o.Latitude > 90 {
 		return zero, errors.New("invalid latitude")

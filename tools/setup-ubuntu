@@ -89,7 +89,7 @@ else
     run ./compiler/gradlew --no-daemon -p compiler installDist
     run go -C window-manager build -tags sdl -o "$build/wm-server-sdl" ./cmd/wm-server
     run cmake -S . -B "$build" "-DPython3_EXECUTABLE=$python" "-DTACOS_PREVIEW_WM=$build/wm-server-sdl"
-    targets=(tacvm tacos_map_tc)
+    targets=(tacvm tacos_map_tc tacos_analyzer_tc)
     if [[ $role == all ]]; then targets+=(tacos_server); fi
     run cmake --build "$build" --parallel 3 --target "${targets[@]}"
 fi

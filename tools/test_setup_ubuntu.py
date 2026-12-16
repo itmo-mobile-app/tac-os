@@ -65,7 +65,7 @@ class UbuntuSetupTests(unittest.TestCase):
         self.assertNotIn("apt-get", commands)
         self.assertIn("installDist", commands)
         self.assertIn("build -tags sdl", commands)
-        self.assertIn("--target tacvm tacos_map_tc tacos_server", commands)
+        self.assertIn("--target tacvm tacos_map_tc tacos_analyzer_tc tacos_server", commands)
 
     def test_failed_build_stops_immediately(self):
         self.invoke("client", "--build-only", fail="gradlew", ok=False)

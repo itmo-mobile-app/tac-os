@@ -12,9 +12,12 @@ bash tests/system-smoke/run-tactical-e2e.sh
 The command builds the compiler and VM, uses `tacc` to compile the checked-in
 Analyzer and Map, and launches two independent pairs of `tacvm` processes.
 Each pair has its own IPC listener and headless Window Manager. The Runtime's
-test camera helper supplies synthetic detections and its device provider
-supplies fixed poses. Both Maps connect to the same Broker, Target Service
-and file-backed DBMS. The same test runs in the Linux Build workflow through
+device provider supplies fixed poses. A deterministic vision helper
+(`tests/vision/fake_helper.py`) answers `present` with one person box and a red
+bracelet, so the FR-2 gate lets the Observations through without network access
+or credentials. Both Maps (team blue) connect to the same Broker, Target Service
+and file-backed DBMS. Target Service merges the two red observations, made less
+than a meter apart, into one target with the server-assigned `targetId`. The same test runs in the Linux Build workflow through
 CTest as `tactical_system_e2e`.
 
 The runner observes the Broker and the accepted draw commands from the headless
@@ -28,7 +31,7 @@ processes and temporary DBMS data belong to the run.
 
 ### Manual vision verification
 
-The public CI scenario runs offline with synthetic camera input. For the
+The public CI scenario runs offline with the fake vision helper. For the
 separate provider check, use a permitted image or the approved fixtures in
 the [vision instructions](../../tools/openrouter-vision/README.md#running-one-consented-image).
 Set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` locally. Record the fixture ID,
@@ -91,10 +94,10 @@ Go Map demo -> Unix sockets -> production Window Manager/headless
 
 The runner waits for its Broker's listening message and for Target Service's
 subscription message, then publishes a six-field `Observation` from
-`spec/data-model.md`. It matches `targetId`, the unique per-run `observerId`, and
-the timestamp in Target Service's existing `observation stored` log message.
-This is evidence that the actual service accepted and stored the observation in
-memory, rather than merely evidence that the publisher wrote to a TCP socket.
+`spec/data-model.md` with a unique per-run `observerId`, and waits for Target
+Service's `observation processed` log message. This is evidence that the actual
+service accepted and processed the observation, rather than merely evidence
+that the publisher wrote to a TCP socket.
 
 Broker has no subscription acknowledgement. Commands on different connections
 can race, so the runner repeats the same synthetic publication until matching
@@ -244,12 +247,12 @@ run does not establish that #140 passes. Run the tagged command explicitly.
 
 The integrated Target Service in #137 (merged as PR #163) accepts
 `-dbms <socket>` and creates the `observations` and `targets` tables
-using the documented six-field Observation and five-field Target shapes.
+using the documented six-field Observation and Target shapes.
 Acceptance starts a real isolated DBMS server, passes its socket to Target
 Service, and probes the real server-owned row through:
 
 ```sql
-SELECT target_id, latitude, longitude, probability, last_seen_at FROM targets;
+SELECT target_id, team, latitude, longitude, probability, last_seen_at FROM targets;
 ```
 
 There are no optional environment overrides or skipped SQL checks.

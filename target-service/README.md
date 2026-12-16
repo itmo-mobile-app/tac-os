@@ -1,13 +1,16 @@
 # Target Service — Broker + DBMS integration (issue #137)
 
 This service subscribes to `observations` on the **real TCP Broker**, validates the
-six-field Observation JSON, aggregates readings per `(targetId, observerId)` using
-`aggregation/` (issue #130), saves accepted observations and five-field targets
-through the existing framed Unix-socket `dbclient/`, and publishes
-`PUB targets.updated {single-line-five-field-JSON}`. A timer recalculates
+six-field Observation JSON, assigns each observation to the nearest active target
+of the same team within 20 m or to a new `observerId:timestamp` target (server-side
+merging, #187), aggregates readings per `(targetId, observerId)` using
+`aggregation/` (issue #130), saves accepted observations with their assigned
+`target_id` and six-field targets through the existing framed Unix-socket
+`dbclient/`, and publishes `PUB targets.updated {single-line-six-field-JSON}`. A timer recalculates
 probability without new observations; once all positive evidence expires, exactly
 one stale (`probability: 0`) update is generated. It does not change the Broker,
-DBMS, SQL, or shared JSON wire contracts.
+DBMS or SQL contracts; the six-field `Observation` and `Target` JSON follow
+`spec/data-model.md`.
 
 ## Run (three separate processes, Linux / Ubuntu)
 
@@ -36,7 +39,7 @@ from the original README):
 
 ```sh
 NOW_MS=$(date +%s%3N)
-printf 'PUB observations {"targetId":"17","observerId":"devA","latitude":55.7,"longitude":37.6,"confidence":0.8,"timestamp":%s}\n' "$NOW_MS" | nc 127.0.0.1 8080
+printf 'PUB observations {"observerId":"devA","team":"red","latitude":55.7,"longitude":37.6,"confidence":0.8,"timestamp":%s}\n' "$NOW_MS" | nc 127.0.0.1 8080
 ```
 
 To see published updates, subscribe **before** sending the observation:
@@ -52,11 +55,12 @@ client or `nc` with an appropriate keep-open option if necessary.
 
 The service initializes the following SQL v1 tables on start:
 
-- `observations(target_id TEXT, observer_id TEXT, latitude REAL, longitude REAL, confidence REAL, timestamp INTEGER, normalized_timestamp INTEGER)`
-- `targets(target_id TEXT, latitude REAL, longitude REAL, probability REAL, last_seen_at INTEGER)`
+- `observations(target_id TEXT, observer_id TEXT, team TEXT, latitude REAL, longitude REAL, confidence REAL, timestamp INTEGER, normalized_timestamp INTEGER)`
+- `targets(target_id TEXT, team TEXT, latitude REAL, longitude REAL, probability REAL, last_seen_at INTEGER)`
 
-Valid, fresh, strictly newer observations from a particular observer are
-inserted. Duplicate and older reports are ignored using the recovered raw and
+`target_id` is assigned by Target Service; see `spec/target-aggregation.md`,
+"Target assignment". Valid, fresh, strictly newer observations from a particular
+observer for the assigned target are inserted. Duplicate and older reports are ignored using the recovered raw and
 normalized timestamps, not inserted.
 Target rows are inserted after a successful SELECT found zero matches, or
 updated when one existing row is found. All SQL uses the existing DBMS client
@@ -75,10 +79,12 @@ retries writes with unknown outcomes. There is no invented fallback publish.
 with `-data PATH`. Start one Target Service only. The internal SQL column
 `normalized_timestamp` records the server-normalized acceptance time alongside
 the unchanged wire timestamp. On restart, read and validate both tables,
-restore the latest timestamp per observer and unexpired evidence, and compute
-new updates on the normal timer. Replayed raw timestamps do not create new
-independent evidence. Legacy six-column tables are rejected without deletion;
-use a new snapshot or an explicitly designed migration. The existing 1 MiB
+keep the stored target assignments, restore the latest timestamp per target and
+observer and unexpired evidence, and compute new updates on the normal timer.
+Replayed raw timestamps assigned to the same target do not create new
+independent evidence. Legacy tables without the `team` column (before #187) are
+rejected without deletion; use a new snapshot or an explicitly designed
+migration. The existing 1 MiB
 response cap bounds recovery; large histories, incompatible rows and a server
 clock behind accepted timestamps cause explicit startup failure.
 
@@ -103,8 +109,9 @@ go test -race -count=1 ./...
 The default tests include a system E2E that builds and starts the **real Broker
 and real DBMS** in separate processes, connects Target Service to both, verifies
 multi-observer updates and timer decay via the Broker, and checks DBMS records.
-Unit tests cover duplicates, older/expired/invalid reports, stale-once, SQL
-quoting, and no publication after DBMS failures or malformed responses.
+Unit tests cover target assignment (merge radius, teams, id collisions),
+duplicates, older/expired/invalid reports, stale-once, SQL quoting, and no
+publication after DBMS failures or malformed responses.
 `go test -short ./...` omits the external-process E2E.
 
 The tagged `TestTargetServiceRestartE2E` additionally restarts Target Service

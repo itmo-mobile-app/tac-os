@@ -45,6 +45,7 @@ FONT = {
     '%': ['11001','11010','00010','00100','01000','01011','10011'],
     '+': ['00000','00100','00100','11111','00100','00100','00000'],
     '=': ['00000','00000','11111','00000','11111','00000','00000'],
+    '?': ['01110','10001','00001','00010','00100','00000','00100'],
     ' ': ['00000'] * 7,
 }
 
@@ -131,13 +132,9 @@ def map_controls(directory):
     ImageDraw.Draw(area).ellipse((0, 0, 383, 383), fill=(51, 117, 230, 34),
                                 outline=(36, 90, 180, 155), width=5)
     area.save(directory / 'accuracy.png')
-    for key in ('compass', 'offscreen'):
-        tag = Image.new('RGB', (264 if key == 'compass' else 350, 44), '#ffffff')
-        draw = ImageDraw.Draw(tag)
-        draw.text((2, 21), labels[key], font=face, anchor='lm', fill=surface)
-        if key == 'compass':
-            draw.text((213, 21), '°', font=face, anchor='lm', fill=surface)
-        tag.save(directory / f'{key}.png')
+    tag = Image.new('RGB', (350, 44), '#ffffff')
+    ImageDraw.Draw(tag).text((2, 21), labels['offscreen'], font=face, anchor='lm', fill=surface)
+    tag.save(directory / 'offscreen.png')
 
 
 def broker_badges(directory):
@@ -204,10 +201,11 @@ def camera_controls(directory):
 
 if __name__ == '__main__':
     directory = Path(__file__).parent
-    for char in '0123456789PCA%S+':
-        name = {'%': 'percent', '+': 'plus'}.get(char, char)
+    for char in '0123456789PCA%S+?':
+        name = {'%': 'percent', '+': 'plus', '?': 'question'}.get(char, char)
         png(directory / (name + '.png'), [char])
-    png(directory / 'legend.png', ['GREEN OWN   RED OPPONENT', 'BLUE RING LOCAL', 'P SERVER %   C LOCAL %', 'A AGE IN SECONDS'])
+    png(directory / 'legend.png', ['GREEN OWN   RED OPPONENT', 'GRAY ? UNKNOWN TEAM', 'BLUE RING LOCAL',
+                                   'P SERVER %   C LOCAL %', 'A AGE IN SECONDS'])
     png(directory / 'online.png', ['SERVER ONLINE'], (225, 245, 230))
     png(directory / 'stale.png', ['STALE SERVER OFFLINE', 'LAST KNOWN TARGETS'], (255, 222, 150))
     # Session Map keeps phone status below the 960x640 geographic image.

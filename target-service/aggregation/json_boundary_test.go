@@ -13,7 +13,7 @@ const jt0 int64 = 1800000000000
 // fields are all rejected by validation.ParseObservation before reaching
 // aggregation. The aggregation package itself consumes parsed structs only.
 func TestJSONBoundaryRejects(t *testing.T) {
-	valid := `{"targetId":"17","observerId":"A","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`
+	valid := `{"observerId":"A","team":"red","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`
 	if _, err := validation.ParseObservation([]byte(valid)); err != nil {
 		t.Fatalf("valid JSON rejected: %v", err)
 	}
@@ -22,21 +22,26 @@ func TestJSONBoundaryRejects(t *testing.T) {
 		name string
 		raw  string
 	}{
-		{"malformed", `{"targetId":`},
+		{"malformed", `{"observerId":`},
 		{"not an object", `[]`},
 		{"empty", ``},
-		{"missing targetId", `{"observerId":"A","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
-		{"missing observerId", `{"targetId":"17","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
-		{"missing latitude", `{"targetId":"17","observerId":"A","longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
-		{"missing longitude", `{"targetId":"17","observerId":"A","latitude":0,"confidence":0.8,"timestamp":1800000000000}`},
-		{"missing confidence", `{"targetId":"17","observerId":"A","latitude":0,"longitude":0,"timestamp":1800000000000}`},
-		{"missing timestamp", `{"targetId":"17","observerId":"A","latitude":0,"longitude":0,"confidence":0.8}`},
-		{"latitude as string", `{"targetId":"17","observerId":"A","latitude":"0","longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
-		{"timestamp as float", `{"targetId":"17","observerId":"A","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1.5}`},
-		{"targetId as number", `{"targetId":17,"observerId":"A","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
-		{"confidence as bool", `{"targetId":"17","observerId":"A","latitude":0,"longitude":0,"confidence":true,"timestamp":1800000000000}`},
-		{"unknown field", `{"targetId":"17","observerId":"A","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000,"extra":1}`},
-		{"duplicate key", `{"targetId":"17","targetId":"18","observerId":"A","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"missing observerId", `{"team":"red","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"missing team", `{"observerId":"A","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"missing latitude", `{"observerId":"A","team":"red","longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"missing longitude", `{"observerId":"A","team":"red","latitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"missing confidence", `{"observerId":"A","team":"red","latitude":0,"longitude":0,"timestamp":1800000000000}`},
+		{"missing timestamp", `{"observerId":"A","team":"red","latitude":0,"longitude":0,"confidence":0.8}`},
+		{"empty observerId", `{"observerId":"","team":"red","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"team outside red/blue/unknown", `{"observerId":"A","team":"green","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"team in upper case", `{"observerId":"A","team":"RED","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"team as number", `{"observerId":"A","team":1,"latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"latitude as string", `{"observerId":"A","team":"red","latitude":"0","longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"timestamp as float", `{"observerId":"A","team":"red","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1.5}`},
+		{"observerId as number", `{"observerId":17,"team":"red","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"confidence as bool", `{"observerId":"A","team":"red","latitude":0,"longitude":0,"confidence":true,"timestamp":1800000000000}`},
+		{"unknown field", `{"observerId":"A","team":"red","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000,"extra":1}`},
+		{"removed targetId field", `{"targetId":"17","observerId":"A","team":"red","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
+		{"duplicate key", `{"observerId":"A","observerId":"B","team":"red","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`},
 		{"trailing JSON", valid + ` {}`},
 	}
 	for _, tc := range bad {
@@ -48,27 +53,35 @@ func TestJSONBoundaryRejects(t *testing.T) {
 	}
 }
 
-// End-to-end: valid JSON flows through validation into aggregation.
+// End-to-end: valid JSON flows through validation and assignment into aggregation.
 func TestJSONValidFlowsIntoAggregation(t *testing.T) {
-	raw := `{"targetId":"17","observerId":"A","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`
-	o, err := validation.ParseObservation([]byte(raw))
+	raw := `{"observerId":"A","team":"blue","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`
+	v, err := validation.ParseObservation([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
+	o := aggregation.Observation{
+		ObserverID: v.ObserverID,
+		Team:       v.Team,
+		Latitude:   v.Latitude,
+		Longitude:  v.Longitude,
+		Confidence: v.Confidence,
+		Timestamp:  v.Timestamp,
+	}
 	agg := aggregation.NewAggregator()
-	got, err := agg.ProcessObservation(aggregation.Observation{
-		TargetID:   o.TargetID,
-		ObserverID: o.ObserverID,
-		Latitude:   o.Latitude,
-		Longitude:  o.Longitude,
-		Confidence: o.Confidence,
-		Timestamp:  o.Timestamp,
-	}, jt0)
+	id, err := agg.Assign(o, jt0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := agg.ProcessObservation(id, o, jt0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got == nil {
 		t.Fatal("expected a target")
+	}
+	if got.TargetID != "A:1800000000000" || got.Team != "blue" {
+		t.Fatalf("unexpected identity: %+v", got)
 	}
 	if got.Probability < 0.79 || got.Probability > 0.81 {
 		t.Fatalf("unexpected probability: %v", got.Probability)

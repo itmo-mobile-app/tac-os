@@ -1,4 +1,5 @@
-// Analyzer-side consumer of the separate vision result for #141.
+// Analyzer-side consumer of the separate vision result for #141, its bracelet color (FR-6)
+// and the person's box (#187).
 fun main() {
     let recognition = vision.recognize();
     let status = vision.status(recognition);
@@ -6,6 +7,18 @@ fun main() {
         runtime.log("vision-unavailable");
     } else {
         runtime.log(status);
+        let color = vision.teamColor(recognition);
+        if (color == "") {
+            runtime.log("team-unknown");
+        } else {
+            runtime.log(color);
+        }
+        let box = vision.bbox(recognition);
+        if (box == "") {
+            runtime.log("box-none");
+        } else {
+            runtime.log(text.fromFloat(json.getFloat(box, "h")));
+        }
         runtime.log(recognition);
     }
     runtime.log("analyzer-continues");

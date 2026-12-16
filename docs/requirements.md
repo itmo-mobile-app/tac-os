@@ -24,35 +24,34 @@ of where opponents and teammates were recently seen.
 
 ### How the system is used
 
-1. Every player wears a visible marker that identifies them.
-2. A player points the device camera at another player. The application must also demonstrate
-   AI-based visual recognition of a player/target in a camera image. Existing ArUco marker recognition
-   remains responsible for marker identity, relative direction and estimated distance; Analyzer
-   combines measurements and device pose to calculate target coordinates.
+1. Every player wears a bracelet in their team color, red or blue.
+2. A player points the camera of their phone, connected to the laptop by USB, at another player.
+   An AI model reports whether a player is in the image, the player's image box and the bracelet
+   color. Analyzer combines the box, the camera's field of view and the phone's position and camera
+   heading to calculate target coordinates.
 3. Analyzer calculates an `Observation` from the local detection, sends it to Map
    via IPC, and Map shows it immediately and publishes it to the central node.
-4. The central node combines observations of the same player from several devices into one target
-   whose probability grows with fresh, independent observations and decays over time.
+4. The central node combines nearby observations of the same team from several devices into one
+   target whose probability grows with fresh, independent observations and decays over time.
 5. Every device of the team shows the aggregated targets on a shared 2D map.
 
 ### Glossary
 
 | Term | Meaning |
 | --- | --- |
-| Player | A participant of the match who carries a client device and wears a marker |
+| Player | A participant of the match who carries a client device and wears a team-color bracelet |
 | Team | A group of players playing together; opponents are players of other teams |
 | Organizer | The person who runs the match and the central node on site |
-| Marker | A visible tag worn by a player that identifies them to the camera |
-| Detection | A private Go detector result: ArUco marker ID, camera-relative angle and distance; the detector does not output confidence (`spec/camera-detector-protocol.md`) |
+| Bracelet | A band in the team color, red or blue, worn by a player; it gives the team, not the identity |
+| Detection | An AI recognition result that confirms a player in one frame, with the player's image box and bracelet color |
 | Observation confidence | Reliability assigned by Analyzer to a single local Observation, distinct from aggregated target probability |
 | Observation | One device's report about a target with calculated coordinates (`spec/data-model.md`) |
-| Target | The aggregated state of one detected player, teammate or opponent: position, probability, last seen time (`spec/data-model.md`) |
+| Target | The aggregated state of one detected player, teammate or opponent: server-assigned ID, team, position, probability, last seen time (`spec/data-model.md`) |
 | Probability | The system's confidence that the target is at its current position; decays over time |
 | Tag | An opponent confirmed as hit by the game rules (rule not decided yet) |
 | Central node | The Linux device on site that runs the Broker, the Target Service, and the DBMS |
 | Tactical App | The client app whose `.tc` logic runs in two separate VM processes, Analyzer and Map |
-| Marker Detector | Private auxiliary Go + OpenCV Linux process behind Runtime Camera API, not a third Tactical App process |
-| AI recognition | Vision analysis of an authorized image for visible-person presence and an optional image-region box |
+| AI recognition | Vision analysis of an authorized image for visible-person presence, an optional image-region box and the bracelet color |
 
 ## Stakeholders
 
@@ -85,8 +84,8 @@ content to the requirements but cannot remove a required platform component.
 - C-12. The map shows both own and enemy targets. Target reliability grows with the number of players who see
   the target and decreases with the time since it was last seen.
 - C-13. Updated instructor requirement (October 2026): the demonstration must include AI-based visual
-  recognition of players/targets, not just ArUco marker recognition. Marker identification and geometry
-  remain useful but alone no longer satisfy this requirement. The coordinator recorded an OpenRouter
+  recognition of players/targets, not just ArUco marker recognition. The ArUco detector was removed in
+  #187; the AI recognizes the player and the team bracelet. The coordinator recorded an OpenRouter
   exception for demonstration vision inference under NFR-1/C-8.
 
 ### Players
@@ -122,12 +121,12 @@ acceptance criteria. The new requirements below are pending system acceptance in
 
 | ID | Requirement | Components |
 | --- | --- | --- |
-| FR-1 | A Runtime-managed detector reads camera frames for the app | Runtime, Marker Detector |
-| FR-2 | An observation about another player requires an OpenRouter `present` result on an authorized image. Suppress publication for `absent`, `uncertain`, HTTP 429, timeout, network failure or invalid response. ArUco retains its identity and geometry role. | Analyzer, Runtime, Marker Detector |
-| FR-3 | The detector estimates the camera-relative angle and distance to a marker and exposes them through Runtime | Marker Detector, Runtime, Analyzer |
-| FR-4 | The laptop supplies the position and compass for Runtime sensor input. The operator can share one position from their own connected phone or watch it move in their local Map window. The window identifies the source and reports the phone's accuracy in meters. Fixed test input must be labelled. | Analyzer, Runtime, Map |
+| FR-1 | The Analyzer analyzes the latest frame of the operator's phone camera, connected by USB, once per second | Analyzer, Runtime |
+| FR-2 | An observation about another player requires an OpenRouter `present` result with the player's image box on an authorized image. Suppress publication for `absent`, `uncertain`, a missing box, HTTP 429, timeout, network failure or invalid response. | Analyzer, Runtime |
+| FR-3 | The Analyzer estimates the camera-relative angle and distance to the player from the image box, the camera's field of view and an assumed player height | Analyzer (`spec/analyzer-observation.md`) |
+| FR-4 | The operator's phone supplies the position and the heading of its camera. The heading is used only for the Analyzer's calculation; the Map shows no compass. The operator can share one position from their own connected phone or watch it move in their local Map window. The window identifies the source and reports the phone's accuracy in meters. Fixed test input must be labelled. | Analyzer, Runtime, Map |
 | FR-5 | The app calculates the target coordinates and creates an `Observation` with a confidence value | Analyzer (`spec/analyzer-observation.md`) |
-| FR-6 | For a confirmed player, team membership comes from the player's team color. Ignore color on unrelated objects. An undetermined team is represented by `team = -1` and displayed as `?`. | Analyzer, Map |
+| FR-6 | For a confirmed player, team membership comes from the player's bracelet color. Ignore color on unrelated objects. Every `Observation` and `Target` carries `team`: `red`, `blue`, or `unknown` when the color is not determined. The Map shows `unknown` as `?`. | Analyzer, Map, Target Service |
 
 ### Map (client)
 
@@ -146,7 +145,7 @@ acceptance criteria. The new requirements below are pending system acceptance in
 | ID | Requirement | Components |
 | --- | --- | --- |
 | FR-14 | The Broker delivers messages by topic between any number of publishers and subscribers (`spec/broker-protocol.md`) | Broker |
-| FR-15 | The Target Service consumes observations and aggregates observations of the same `targetId` into one `Target` | Target Service |
+| FR-15 | The Target Service consumes observations and assigns each one to a target: an observation joins the nearest active target of the same team within 20 m, otherwise it starts a new target with a server-assigned `targetId`. It aggregates the observations of one target into one `Target`. | Target Service (`spec/target-aggregation.md`) |
 | FR-16 | Fresh independent observations increase target probability; probability decays over time | Target Service (`spec/target-aggregation.md`) |
 | FR-17 | The Target Service stores targets and observations in the DBMS and publishes every target update | Target Service, DBMS, Broker |
 | FR-18 | The DBMS runs as a separate process, executes the SQL subset in `spec/sql.md` received from the Target Service, and keeps data in a file between restarts | DBMS, Target Service |
@@ -174,7 +173,7 @@ acceptance criteria. The new requirements below are pending system acceptance in
 | NFR-2 | A local detection appears on the player's own map within about one second |
 | NFR-3 | An aggregated target update reaches all connected clients within a few seconds |
 | NFR-4 | Every platform component is implemented by the team (constraints C-1 to C-8) |
-| NFR-5 | The entire demonstration platform builds and runs inside a Linux guest. The phone can supply webcam input and share its location with the operator's local Map window on request. Hardware acceptance records the guest, hypervisor and devices actually tested. |
+| NFR-5 | The entire demonstration platform builds and runs inside a Linux guest. The phone can supply webcam input and share its location and camera heading with the operator's local Map window on request. Hardware acceptance records the guest, hypervisor and devices actually tested. |
 | NFR-6 | Losing the connection to the central node does not crash the client (P-4) |
 | NFR-7 | Implementation languages follow C-11: the VM and the Runtime in C++17, the compiler in Kotlin, the Window Manager, Broker, Target Service, and DBMS in Go or Rust |
 | NFR-8 | Every pull request is checked by CI: build, integration tests, Markdown lint |
@@ -182,7 +181,7 @@ acceptance criteria. The new requirements below are pending system acceptance in
 **Demonstration exception to NFR-1/C-8:** on 19 November 2026 the project coordinator recorded
 permission to use OpenRouter for the vision demonstration. This approval is documented through
 the coordinator's account. The cloud call requires internet access. NFR-1 and C-8 continue to
-apply to the rest of the platform, including the local ArUco path. The 1-second local feedback
+apply to the rest of the platform. The 1-second local feedback
 goal has no agreed measurement interval for the cloud-dependent scenario. Timing acceptance
 for FR-2 remains open.
 [Decision in #104](https://github.com/itmo-mobile-app/tac-os/issues/104#issuecomment-7008487952).
@@ -190,7 +189,8 @@ for FR-2 remains open.
 ## Out of scope
 
 - Own kernel, drivers, or TCP/IP stack.
-- Running the Tactical App on a phone or using the phone's compass.
+- Running the Tactical App on a phone. The phone only supplies camera frames, position and
+  camera heading to the laptop.
 - Hit detection by the replica guns themselves; "tag" is a game rule on top of observations.
 - Accounts, authentication, and security of the local network.
 - Automatic retrieval from external map services and cloud storage. FR-23 accepts a
@@ -201,7 +201,7 @@ for FR-2 remains open.
 These questions affect the requirements above and are tracked in
 `docs/ai-context/02-open-questions.md`:
 
-- which teams participate in a particular match and the versioned data contract for FR-6;
+- whether a match can have more than the two bracelet colors `red` and `blue` (FR-6);
 - the tag rule and what happens to a tagged player ("Application");
 - the client behavior when the central node is unavailable, FR-13 ("Application");
 - calibration of the initial probability and decay parameters after field testing ("Target Service");

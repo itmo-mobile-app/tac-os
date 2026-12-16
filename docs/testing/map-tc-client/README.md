@@ -7,6 +7,10 @@ External container networking was disconnected before building/running the
 Linux scenarios. Broker TCP and Runtime/WM Unix sockets remain real local
 transports. Camera data is synthetic.
 
+This is a historical record of the #143 run, before #187: targets still had
+marker numbers and an own team number. The current `tests/map-tc/run-native-client.py`
+uses `teamColor` and the fake vision helper; it was not rerun for these images.
+
 ## Source and dependency
 
 The initial integration used PR #172 revision `482fda21cd1e47fadabb499f10e4dfcc9f0f3c8b`.

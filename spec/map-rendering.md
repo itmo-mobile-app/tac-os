@@ -3,7 +3,7 @@
 Status: wire compatibility and native Linux SDL2 integration verified against WM #80
 (`425fd8f857af13b95b62a4a7cd006d9e9c3e5a16`). The Map owner reported approval of the final frame and
 command fields by the WM owner following their discussion on 2026-10-21.
-WM #80 has been merged.
+WM #80 has been merged. The #187 tactical marks of the desktop Map were approved on 16 December 2026.
 
 ## Scope
 
@@ -138,12 +138,18 @@ releases it on stop, page hide or link failure.
 
 The local sharing page may include `headingDeg` (an integer from 0 to 359)
 and `headingAgeMs` on a fix or heartbeat. Use only absolute orientation with
-the phone flat, screen up (pitch and roll within 15 degrees). The value is
-the clockwise bearing of the top of the handset, following the [W3C flat
-device convention](https://www.w3.org/TR/orientation-event/). Drop it after
-five seconds or when the phone tilts, sharing stops or the fix expires.
+the phone held upright rather than flat; portrait and landscape give the same
+bearing. The value is the clockwise bearing of the rear camera
+axis (#187), computed from the [W3C](https://www.w3.org/TR/orientation-event/)
+`alpha`, `beta`, `gamma` rotation: with `a`, `b`, `g` in radians, the axis is
+`east = -cos a sin g - sin a sin b cos g`, `north = -sin a sin g + cos a sin b cos g`,
+`up = -cos b cos g`, and the bearing is `atan2(east, north)`. Drop the value
+when the axis is more than 30 degrees above or below the horizon
+(`|up| > 0.5`), after five seconds, or when sharing stops or the fix expires.
 Heading changes may trigger extra heartbeats up to four times a second.
-They never refresh GPS. This is a local compass display only.
+They never refresh GPS. The launcher forwards the value only to the desktop
+session's Analyzer as the camera heading (see "Tactical marks in the desktop
+Map"). It is not part of the Map view, and Map draws no compass (#187).
 
 ### Local session settings
 
@@ -198,7 +204,6 @@ The initial view and each packet have the following flat JSON fields.
 | `latitude`, `longitude` | The operator's coordinates for a positioned view, including a live `fix`. |
 | `accuracyM` | Required for `phone` and `fix`, a nonnegative integer radius in meters. |
 | `accuracyX`, `accuracyY` | Optional horizontal and vertical radii in logical pixels for the phone's reported accuracy, scaled separately to the visible geographic spans. |
-| `headingDeg` | Optional fresh handset compass reading in degrees for a live fix. |
 | `outsideView` | True when the local point is within the image but outside the zoomed viewport. |
 | `accuracyKm` | Optional for `ip`, a positive integer radius in kilometers. Omission displays an unknown radius. |
 
@@ -230,10 +235,62 @@ ignores outdated replies. A missing reply after 3 seconds closes that
 session. Successful checks repeat after 5 seconds. Retries wait 1, 2, 4,
 then 8 seconds, capped at 8 until a successful check resets the delay.
 
-The indicator reports Broker connectivity only. This desktop check does not
-subscribe to application data or publish observations. Phone location,
-camera frames, profile paths and geographic bounds stay local. The separate
-configured Map client and its domain protocol are unchanged.
+The indicator reports Broker connectivity only. Without tactical marks this
+desktop check does not subscribe to application data or publish observations.
+Phone location, camera frames, profile paths and geographic bounds stay local.
+The separate configured Map client and its domain protocol are unchanged.
+
+### Tactical marks in the desktop Map
+
+`launch_session.py --observer-id ID` (also accepted by `./start-map`) turns the
+desktop Map into a Tactical App client (#187). The launcher adds
+`app.tacticalMarks` (set to `"on"`; its presence enables the marks) and a
+private top-level `ipcSocket` to the Map launch config. Map listens on that
+socket with `runtime.ipc_listen()`.
+
+While the camera preview is live, the launcher runs the Analyzer
+(`tests/analyzer-tc/analyzer.bc` in the build directory, target
+`tacos_analyzer_tc`) with `observerId`, `cycles: 0` and
+`poseSource: "host"` (see
+[`analyzer-observation.md`](analyzer-observation.md#configured-loop)). The
+Analyzer analyzes the latest preview PNG once a second: the launcher sets
+`TACOS_VISION_IMAGE` to it, and an upload still requires the user's own
+`TACOS_VISION_ALLOW_UPLOAD=1`. The preview must be the USB phone's
+v4l2loopback node `/dev/video42`, because the phone heading describes only
+that camera; other preview sources are rejected at launch. The Analyzer runs in
+its own process group, so stopping it also stops its vision helper. Each change
+of the phone position state, including `headingDeg`, is forwarded to the
+Analyzer's standard input as a flat JSON packet. Stopping the camera or opening settings stops the Analyzer.
+An unexpected exit is reported once and the Analyzer restarts with the next
+camera start.
+
+Map handles each Analyzer Observation as the configured client does: a newer
+local Observation is drawn at once with a blue ring, before any Broker write
+(FR-8). While a Broker session is open, Map also subscribes to
+`targets.updated` and publishes the Observation on `observations` with
+exactly six fields. A valid Target is drawn with a white ring. It replaces the
+local mark of its team when that mark is not newer and at most 20 m away, the
+radius within which Target Service joins observations of one team; a Target of
+another player elsewhere leaves the mark. A local Observation older than such a
+nearby Target of its team is published but not drawn, and it also removes the
+older local mark of that team. A Target with probability 0, which Target
+Service publishes once when the target goes stale, is removed. A new Broker
+session starts without server marks: Target Service republishes every active
+target every 5 seconds, so a target whose stale update was missed while
+disconnected does not stay. Marks follow
+the visible bounds, so zoom and pan move them with the background. Labels show
+the probability and age and refresh once a second. The settings panel hides the
+marks. A transport failure reports `broker.lost`; local marks stay. A Target
+from this client's own Observation also gets the white ring once the server has
+aggregated it.
+
+The fill shows the mark's `team` relative to the view's `teamColor`: a
+teammate is green `(42,148,88)`, an opponent red `(196,72,48)`, and the
+`unknown` team, or any mark before a color is selected, gray `(128,128,128)`
+with a `?` glyph. The opacity of the fill keeps
+`round(255 * (0.25 + 0.75 * value))`. Map keeps at most one local mark per team
+and one server mark per `targetId`, up to 64 of each; a full state drops its
+mark with the oldest `lastSeenAt` for a newer one and ignores an older one.
 
 ### Local camera in the desktop Map
 

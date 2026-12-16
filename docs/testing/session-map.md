@@ -34,7 +34,7 @@ python3 -m venv build/map-image-env
 . build/map-image-env/bin/activate
 python3 -m pip install Pillow==12.1.1
 cmake -S . -B build/platform-check -DPython3_EXECUTABLE="$(command -v python3)"
-cmake --build build/platform-check --parallel 3 --target tacvm tacos_map_tc
+cmake --build build/platform-check --parallel 3 --target tacvm tacos_map_tc tacos_analyzer_tc
 (cd window-manager && go build -tags sdl -o ../build/platform-check/wm-server-sdl ./cmd/wm-server)
 ```
 
@@ -130,7 +130,9 @@ another window. A silent connection can take up to about eight seconds to
 expire. The delay between retries increases to eight seconds. Only Broker
 connectivity is checked. The desktop map exchanges a sequence number on a
 temporary health topic, without phone fixes, video, map data or application
-markers. [Desktop connection contract](../../spec/map-rendering.md#desktop-broker-connection)
+markers. With `--observer-id` the same session also carries the
+[tactical marks](../../spec/map-rendering.md#tactical-marks-in-the-desktop-map).
+[Desktop connection contract](../../spec/map-rendering.md#desktop-broker-connection)
 
 ## View the phone camera alongside the map
 
@@ -198,11 +200,14 @@ fresh reading automatically. The previous location
 still expires after 30 seconds if a new reading does not arrive.
 The Map window replaces the previous point and shows the reported radius
 in meters beneath the image. A translucent area around the point scales
-with zoom and the geographic span of each axis. A fresh fix can also show
-the compass bearing of the top of the handset next to network status.
-Keep the phone flat with its screen up. Tilting either axis beyond 15°
-or losing absolute orientation for five seconds hides the bearing.
-Location sharing continues without a compass. An outside-map status means the fix lies
+with zoom and the geographic span of each axis. The phone page also shows
+the compass bearing of the rear camera. Map draws no compass: the launcher
+sends the bearing with the fix only to the Analyzer of a session started
+with `--observer-id`.
+Hold the phone upright with the rear camera facing the scene. Pointing the
+camera more than 30° above or below the horizon, or losing absolute
+orientation for five seconds, drops the bearing.
+Location sharing continues without it. An outside-map status means the fix lies
 beyond the image bounds. [Browser geolocation](https://developer.mozilla.org/en-US/docs/Web/API/Geolocation/watchPosition)
 
 Click the maximize button in the Map title bar to fill the desktop work area.
@@ -229,8 +234,8 @@ To display one fix instead, use `--phone-position` and tap **Share my
 location once** within two minutes. The desktop view reports the radius in
 meters beneath the image.
 Both modes measure the phone's position. Place it beside the laptop if the
-point should also represent the laptop. Only live sharing supports the
-phone compass. It shows the phone's orientation, independent of the laptop.
+point should also represent the laptop. Only live sharing sends the
+rear-camera bearing. It describes the phone's camera, independent of the laptop.
 
 ## Other ways to mark your position
 

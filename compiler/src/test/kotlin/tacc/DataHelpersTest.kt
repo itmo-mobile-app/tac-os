@@ -22,12 +22,12 @@ class DataHelpersTest {
     // ---- Positive ----
 
     private val observationFragment = """
-        fun observation(targetId: String, observerId: String, latitude: Float, longitude: Float,
+        fun observation(observerId: String, team: String, latitude: Float, longitude: Float,
                         confidence: Float, timestamp: Int): String {
-            let result = "{\"targetId\":";
-            result = text.concat(result, json.quote(targetId));
-            result = text.concat(result, ",\"observerId\":");
+            let result = "{\"observerId\":";
             result = text.concat(result, json.quote(observerId));
+            result = text.concat(result, ",\"team\":");
+            result = text.concat(result, json.quote(team));
             result = text.concat(result, ",\"latitude\":");
             result = text.concat(result, text.fromFloat(latitude));
             result = text.concat(result, ",\"longitude\":");
@@ -40,16 +40,14 @@ class DataHelpersTest {
         }
 
         fun main() {
-            const detections = camera.detectMarkers();
-            let index = 0;
-            while (index < json.arrayLength(detections)) {
-                const detection = json.arrayObject(detections, index);
-                const id = json.getInt(detection, "id");
-                const distance = json.getFloat(detection, "distance");
-                runtime.log(observation(text.fromInt(id), "device-1", distance / 6371000.0, 0.0,
+            const reply = vision.recognize();
+            const bbox = vision.bbox(reply);
+            if (bbox != "") {
+                const distance = 1.7 / (json.getFloat(bbox, "h") * 0.79);
+                runtime.log(observation("device-1", vision.teamColor(reply), distance / 6371000.0, 0.0,
                     0.9 / (1.0 + distance / 25.0), 1800000000100));
-                index = index + 1;
             }
+            time.sleep(1000);
         }
     """.trimIndent()
 
@@ -62,8 +60,8 @@ class DataHelpersTest {
             .toSet()
         assertEquals(
             setOf(
-                "camera.detectMarkers, 0", "json.arrayLength, 1", "json.arrayObject, 2",
-                "json.getInt, 2", "json.getFloat, 2", "json.quote, 1", "text.concat, 2",
+                "vision.recognize, 0", "vision.bbox, 1", "vision.teamColor, 1", "time.sleep, 1",
+                "json.getFloat, 2", "json.quote, 1", "text.concat, 2",
                 "text.fromInt, 1", "text.fromFloat, 1", "runtime.log, 1",
             ),
             calls,
@@ -71,18 +69,20 @@ class DataHelpersTest {
     }
 
     @Test
-    fun targetFragmentExtractsFiveFields() {
+    fun targetFragmentExtractsSixFields() {
         val bytes = compile(
             """
             fun main() {
-                const payload = "{\"targetId\":\"17\",\"latitude\":59.9505,\"longitude\":30.311,\"probability\":0.85,\"lastSeenAt\":1800000000100}";
+                const payload = "{\"targetId\":\"phone-A:1800000000100\",\"team\":\"red\",\"latitude\":59.9505,\"longitude\":30.311,\"probability\":0.85,\"lastSeenAt\":1800000000100}";
                 const targetId: String = json.getString(payload, "targetId");
+                const team: String = json.getString(payload, "team");
                 const latitude: Float = json.getFloat(payload, "latitude");
                 const longitude: Float = json.getFloat(payload, "longitude");
                 const probability: Float = json.getFloat(payload, "probability");
                 const lastSeenAt: Int = json.getInt(payload, "lastSeenAt");
                 const x = (longitude - 30.308) / (30.314 - 30.308) * 960.0;
                 runtime.log(text.concat(targetId, text.fromFloat(x)));
+                runtime.log(team);
                 runtime.log(text.fromInt(lastSeenAt));
                 if (probability > 0.5) { runtime.log(text.fromFloat(latitude)); }
             }
@@ -116,7 +116,7 @@ class DataHelpersTest {
     @Test
     fun recoverableValidationCompilesWithExistingAbi() {
         val module = Module.read(compile(inMain("""
-            const payload = "{\"targetId\":\"17\",\"latitude\":0,\"longitude\":0,\"probability\":0.9,\"lastSeenAt\":1}";
+            const payload = "{\"targetId\":\"phone-A:1\",\"team\":\"blue\",\"latitude\":0,\"longitude\":0,\"probability\":0.9,\"lastSeenAt\":1}";
             if (json.validateTarget(payload) == 1) { runtime.log("good"); }
             if (json.validateObservation(payload, 0) == 0) { runtime.log("not observation"); }
         """.trimIndent())))
@@ -167,7 +167,8 @@ class DataHelpersTest {
     fun wrongArityIsRejected() {
         rejects(inMain("let n = json.arrayLength();"), "'json.arrayLength' expects 1 argument(s), found 0")
         rejects(inMain("let s = text.concat(\"a\");"), "'text.concat' expects 2 argument(s), found 1")
-        rejects(inMain("let s = camera.detectMarkers(1);"), "'camera.detectMarkers' expects 0 argument(s), found 1")
+        rejects(inMain("let s = vision.bbox();"), "'vision.bbox' expects 1 argument(s), found 0")
+        rejects(inMain("let n = time.sleep(1.0);"), "argument 1 of 'time.sleep' must be Int, found Float")
     }
 
     @Test

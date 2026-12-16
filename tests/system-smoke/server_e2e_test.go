@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -27,6 +28,7 @@ const acceptanceWait = 8 * time.Second
 
 type wireTarget struct {
 	TargetID    string  `json:"targetId"`
+	Team        string  `json:"team"`
 	Latitude    float64 `json:"latitude"`
 	Longitude   float64 `json:"longitude"`
 	Probability float64 `json:"probability"`
@@ -121,32 +123,42 @@ func TestServerE2E(t *testing.T) {
 				t.Fatal(err)
 			}
 			stamp := time.Now().UnixMilli()
-			first, at := f.awaitTarget("17", func() { f.publish(observation("17", "A", 0.8, stamp)) })
+			// Target Service assigns targetId = observerId:timestamp to a new target.
+			id := targetID("A", stamp)
+			first, at := f.awaitTarget(id, func() { f.publish(observation("A", "red", 0.8, stamp)) })
 			checkTarget(t, first, at, stamp, 0.8)
 			switch name {
 			case "TwoObserversAndDuplicate":
-				f.publish(observation("17", "B", 0.6, stamp))
-				second, at := f.nextTarget("17", acceptanceWait, func(v wireTarget) bool { return v.Probability > first.Probability })
+				// Same team at the same place: B confirms A's target.
+				f.publish(observation("B", "red", 0.6, stamp))
+				second, at := f.nextTarget(id, acceptanceWait, func(v wireTarget) bool { return v.Probability > first.Probability })
 				checkTarget(t, second, at, stamp, 0.8, 0.6)
-				f.publish(observation("17", "A", 0.8, stamp))
+				f.publish(observation("A", "red", 0.8, stamp))
 				f.observe(6*time.Second, func(v wireTarget, at time.Time) {
-					if v.TargetID == "17" {
-						checkTarget(t, v, at, stamp, 0.8, 0.6)
+					if v.TargetID != id {
+						t.Fatalf("same-team evidence started another target: %+v", v)
 					}
+					checkTarget(t, v, at, stamp, 0.8, 0.6)
 				})
 			case "InvalidObservation":
-				f.publish(observation("40", "bad-confidence", 1.2, stamp))
-				f.publish(strings.Replace(observation("41", "bad-coordinate", 0.8, stamp), `"latitude":59.95`, `"latitude":91`, 1))
-				f.publish(observation("42", "future", 0.8, time.Now().Add(time.Minute).UnixMilli()))
-				f.publish(observation("43", "expired", 0.8, time.Now().Add(-3*time.Minute).UnixMilli()))
-				f.publish(`{"targetId":"44","observerId":`)
-				f.publish(observation("18", "healthy-control", 0.8, time.Now().UnixMilli()))
+				// Invalid evidence is blue: no blue target exists, so a wrongly
+				// accepted message would start a target named after its observer.
+				f.publish(observation("bad-confidence", "blue", 1.2, stamp))
+				f.publish(strings.Replace(observation("bad-coordinate", "blue", 0.8, stamp), `"latitude":59.95`, `"latitude":91`, 1))
+				f.publish(observation("bad-team", "green", 0.8, stamp))
+				f.publish(observation("future", "blue", 0.8, time.Now().Add(time.Minute).UnixMilli()))
+				f.publish(observation("expired", "blue", 0.8, time.Now().Add(-3*time.Minute).UnixMilli()))
+				f.publish(`{"observerId":"truncated","team":`)
+				control := time.Now().UnixMilli()
+				f.publish(observation("healthy-control", "unknown", 0.8, control))
 				// A positive control is mandatory: silence from an unimplemented
 				// service must never count as successful validation.
-				f.nextTarget("18", acceptanceWait, nil)
+				if v, _ := f.nextTarget(targetID("healthy-control", control), acceptanceWait, nil); v.Team != "unknown" {
+					t.Fatalf("control Target lost its team: %+v", v)
+				}
 				f.observe(6*time.Second, func(v wireTarget, _ time.Time) { f.rejectInvalidTarget(v) })
 			case "TimeDecay":
-				v, at := f.nextTarget("17", acceptanceWait, func(v wireTarget) bool { return v.Probability < first.Probability-0.001 })
+				v, at := f.nextTarget(id, acceptanceWait, func(v wireTarget) bool { return v.Probability < first.Probability-0.001 })
 				checkTarget(t, v, at, stamp, 0.8)
 				if v.LastSeenAt != first.LastSeenAt {
 					t.Fatalf("decay changed lastSeenAt: %+v -> %+v", first, v)
@@ -154,7 +166,7 @@ func TestServerE2E(t *testing.T) {
 			case "MapRedraw":
 				if err := waitFor(f.ctx, "Map redraw after server-produced Target", f.s.processes, func() (bool, error) {
 					logs := m.logs.String()
-					return strings.Contains(logs, "Target updated: 17\n") && strings.Contains(logs, "-> (480, 320), probability ") && strings.Contains(logs, "1 visible, 0 outside map"), nil
+					return strings.Contains(logs, "Target updated: "+id+"\n") && strings.Contains(logs, "-> (480, 320), probability ") && strings.Contains(logs, "1 visible, 0 outside map"), nil
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -168,9 +180,9 @@ func TestServerE2E(t *testing.T) {
 					t.Fatalf("Map window release: %v", err)
 				}
 			case "SQLIntegration":
-				query := "SELECT target_id, latitude, longitude, probability, last_seen_at FROM targets;"
+				query := "SELECT target_id, team, latitude, longitude, probability, last_seen_at FROM targets;"
 				if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(query)), "SELECT ") {
-					t.Fatal("TACOS_E2E_TARGET_SELECT must be a read-only SELECT projecting target ID, latitude, longitude, probability, last-seen timestamp, in that order")
+					t.Fatal("TACOS_E2E_TARGET_SELECT must be a read-only SELECT projecting target ID, team, latitude, longitude, probability, last-seen timestamp, in that order")
 				}
 				if err := waitFor(f.ctx, "Target Service writes visible through real SQL", f.s.processes, func() (bool, error) {
 					r, err := queryDBMS(f.db, query)
@@ -178,11 +190,11 @@ func TestServerE2E(t *testing.T) {
 						return false, err
 					}
 					for _, row := range r.Rows {
-						if len(row) != 5 || string(row[0]) != `"17"` {
+						if len(row) != 6 || string(row[0]) != strconv.Quote(id) {
 							continue
 						}
 						var v wireTarget
-						for i, dest := range []any{&v.TargetID, &v.Latitude, &v.Longitude, &v.Probability, &v.LastSeenAt} {
+						for i, dest := range []any{&v.TargetID, &v.Team, &v.Latitude, &v.Longitude, &v.Probability, &v.LastSeenAt} {
 							if err := json.Unmarshal(row[i], dest); err != nil {
 								return false, err
 							}
@@ -339,8 +351,13 @@ func (f *acceptanceFixture) write(line string) {
 
 func (f *acceptanceFixture) publish(payload string) { f.write("PUB observations " + payload + "\n") }
 
-func observation(target, observer string, confidence float64, timestamp int64) string {
-	return fmt.Sprintf(`{"targetId":%q,"observerId":%q,"latitude":59.95,"longitude":30.311,"confidence":%g,"timestamp":%d}`, target, observer, confidence, timestamp)
+func observation(observer, team string, confidence float64, timestamp int64) string {
+	return fmt.Sprintf(`{"observerId":%q,"team":%q,"latitude":59.95,"longitude":30.311,"confidence":%g,"timestamp":%d}`, observer, team, confidence, timestamp)
+}
+
+// targetID is the id Target Service gives a new target (spec/target-aggregation.md).
+func targetID(observer string, timestamp int64) string {
+	return observer + ":" + strconv.FormatInt(timestamp, 10)
 }
 
 func (f *acceptanceFixture) decode(event brokerEvent) wireTarget {
@@ -355,15 +372,15 @@ func (f *acceptanceFixture) decode(event brokerEvent) wireTarget {
 	payload := []byte(strings.TrimPrefix(event.line, prefix))
 	var fields map[string]json.RawMessage
 	var v wireTarget
-	if err := json.Unmarshal(payload, &fields); err != nil || len(fields) != 5 {
-		f.t.Fatalf("Target must have exactly five fields: %s", payload)
+	if err := json.Unmarshal(payload, &fields); err != nil || len(fields) != 6 {
+		f.t.Fatalf("Target must have exactly six fields: %s", payload)
 	}
-	for _, key := range []string{"targetId", "latitude", "longitude", "probability", "lastSeenAt"} {
+	for _, key := range []string{"targetId", "team", "latitude", "longitude", "probability", "lastSeenAt"} {
 		if bytes.Equal(bytes.TrimSpace(fields[key]), []byte("null")) || len(fields[key]) == 0 {
 			f.t.Fatalf("missing/null Target field %s: %s", key, payload)
 		}
 	}
-	if err := json.Unmarshal(payload, &v); err != nil || v.TargetID == "" || v.LastSeenAt <= 0 || math.IsNaN(v.Probability) || v.Probability < 0 || v.Probability > 1 {
+	if err := json.Unmarshal(payload, &v); err != nil || v.TargetID == "" || (v.Team != "red" && v.Team != "blue" && v.Team != "unknown") || v.LastSeenAt <= 0 || math.IsNaN(v.Probability) || v.Probability < 0 || v.Probability > 1 {
 		f.t.Fatalf("invalid Target: %s (%v)", payload, err)
 	}
 	f.rejectInvalidTarget(v)
@@ -373,8 +390,10 @@ func (f *acceptanceFixture) decode(event brokerEvent) wireTarget {
 
 func (f *acceptanceFixture) rejectInvalidTarget(v wireTarget) {
 	f.t.Helper()
-	if v.TargetID >= "40" && v.TargetID <= "44" {
-		f.t.Fatalf("invalid Observation produced Target: %+v", v)
+	for _, observer := range []string{"bad-confidence", "bad-coordinate", "bad-team", "future", "expired", "truncated"} {
+		if strings.HasPrefix(v.TargetID, observer+":") {
+			f.t.Fatalf("invalid Observation produced Target: %+v", v)
+		}
 	}
 }
 
@@ -404,6 +423,7 @@ func (f *acceptanceFixture) awaitTarget(id string, publish func()) (wireTarget, 
 	}
 }
 
+// nextTarget waits for a Target with this id, or with any id if id is empty.
 func (f *acceptanceFixture) nextTarget(id string, timeout time.Duration, match func(wireTarget) bool) (wireTarget, time.Time) {
 	f.t.Helper()
 	timer := time.NewTimer(timeout)
@@ -412,7 +432,7 @@ func (f *acceptanceFixture) nextTarget(id string, timeout time.Duration, match f
 		select {
 		case event := <-f.events:
 			v := f.decode(event)
-			if v.TargetID == id && (match == nil || match(v)) {
+			if (id == "" || v.TargetID == id) && (match == nil || match(v)) {
 				return v, event.at
 			}
 		case <-timer.C:

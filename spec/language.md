@@ -331,29 +331,28 @@ The alternatives were compared against the actual application operations:
 | Choice | Required extra mechanism | Assessment for this increment |
 | --- | --- | --- |
 | Raw string slicing/search | Indexing, escaping, numeric parsing and a JSON parser written in `.tc` | More language operations and easy framing/escaping mistakes |
-| Simple records and arrays | Type declarations, field/index access, allocation and Compiler/VM layout agreement | Valid future option, but not required to pass six/five scalar fields |
+| Simple records and arrays | Type declarations, field/index access, allocation and Compiler/VM layout agreement | Valid future option, but not required to pass six scalar fields |
 | Narrow String helpers | Nine typed Runtime calls over existing values | Approved minimum; application decisions stay in `.tc` |
 
 The two complete source sketches are
 [`analyzer.tc`](../docs/examples/data-contract/analyzer.tc) and
 [`map.tc`](../docs/examples/data-contract/map.tc). They are review inputs,
 not executable application implementations or CTest fixtures. The first reads
-each detector field, computes a restricted north-facing fixture in `.tc`,
+each detection field, computes a restricted north-facing fixture in `.tc`,
 serializes all six Observation fields and checks `runtime.ipc_send`'s result.
-The second extracts all five Target fields, validates their ranges and computes
+The second extracts all six Target fields, validates their ranges and computes
 map coordinates in `.tc`. Its input is one Broker **payload**, not a `MSG` line.
 
 Compiler #132 registers the approved helper signatures, including
-return types usable in expressions, and the existing zero-argument
-`camera.detectMarkers() -> String` in its Runtime function table. Wrong arity, wrong
+return types usable in expressions, in its Runtime function table. Wrong arity, wrong
 argument types, unknown helpers and mixed Int/Float remain compile-time errors.
 Calls evaluate arguments left to right and lower to the existing
 `CALL_RUNTIME`; no source syntax or bytecode signature metadata is added.
 
-The existing six Observation and five Target fields in
+The six Observation and six Target fields in
 [`data-model.md`](data-model.md) remain authoritative. `timestamp` and
-`lastSeenAt` stay i64 Int milliseconds, never Float. Detector `id` becomes a
-decimal `targetId` String; angles/distance never become shared domain fields.
+`lastSeenAt` stay i64 Int milliseconds, never Float. Angles/distance never become
+shared domain fields.
 
 Geographic calculations, input ranges, confidence policy, team selection,
 map projection and target aggregation are not helper responsibilities.

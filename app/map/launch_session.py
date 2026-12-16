@@ -16,7 +16,7 @@ import tempfile
 import urllib.error
 import urllib.request
 
-from desktop_session import (ASSETS, BOUND_KEYS, LocalBackground, encoded_view,
+from desktop_session import (ASSETS, BOUND_KEYS, AnalyzerProcess, LocalBackground, encoded_view,
                              read_map, run_desktop_map)
 from team_profile import COLORS, load_team
 
@@ -193,12 +193,21 @@ def main():
                            help="reset this profile to the bundled map and bounds")
     parser.add_argument("--bounds", nargs=4, type=float,
                         metavar=("SOUTH", "NORTH", "WEST", "EAST"))
+    parser.add_argument("--observer-id", metavar="ID",
+                        help="desktop: run the Analyzer as this observer while the camera preview is live; "
+                             "its Observations appear on the map and go to the connected Broker")
     parser.add_argument("vm_args", nargs=argparse.REMAINDER,
                         help="optional: -- tacvm map.bc [--config host.json]")
     args = parser.parse_args()
     desktop = not args.no_settings and bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     if (args.image is None) != (args.bounds is None):
         parser.error("--image and --bounds must be supplied together")
+    if args.observer_id is not None and not desktop:
+        parser.error("--observer-id needs the desktop settings window")
+    if args.observer_id is not None and not args.observer_id.strip():
+        parser.error("--observer-id must not be empty")
+    if args.observer_id is not None and len(args.observer_id.encode("utf-8", "surrogateescape")) > 64:
+        parser.error("--observer-id must have at most 64 UTF-8 bytes")
     coordinates = args.manual_position or args.test_position
     source_label = "manual" if args.manual_position else "test"
     if coordinates is not None:
@@ -277,6 +286,16 @@ def main():
             if desktop:
                 config["app"].update(settingsAssets=str(ASSETS / "map-ui"),
                                      initialView=initial_view(background, position, team, resources))
+            analyzer = None
+            if args.observer_id is not None:
+                program = BUILD / "tests/analyzer-tc/analyzer.bc"
+                if not program.is_file():
+                    raise ValueError(f"Analyzer bytecode unavailable: {program}")
+                private = resources.enter_context(tempfile.TemporaryDirectory(prefix="tac-analyzer-"))
+                analyzer = AnalyzerProcess(command[0], str(program), private, args.observer_id,
+                                           config.get("cameraPreviewSource"))
+                config["ipcSocket"] = str(Path(private) / "ipc.sock")
+                config["app"]["tacticalMarks"] = "on"
             launch = json.dumps(config, ensure_ascii=False, separators=(",", ":")).encode()
             if len(launch) > 65536:
                 raise ValueError("resulting VM launch config exceeds 64 KiB")
@@ -285,7 +304,7 @@ def main():
             vm = [*command[:2], "--config", f"/proc/self/fd/{source.fileno()}"]
             if desktop:
                 parser.exit(run_desktop_map(vm, source.fileno(), background, position, args.live_phone_position,
-                                            config.get("cameraPreviewSource"), team=team))
+                                            config.get("cameraPreviewSource"), team=team, analyzer=analyzer))
             if args.live_phone_position:
                 parser.exit(run_live_map(vm, source.fileno()))
             os.set_inheritable(source.fileno(), True)

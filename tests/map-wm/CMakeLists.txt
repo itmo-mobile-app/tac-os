@@ -78,6 +78,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME map_session_phone_camera
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_phone_camera.py")
     set_tests_properties(map_session_phone_camera PROPERTIES TIMEOUT 20)
+    add_test(NAME map_session_desktop_analyzer
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_desktop_analyzer.py")
+    set_tests_properties(map_session_desktop_analyzer PROPERTIES TIMEOUT 60)
     find_program(TACOS_JWM jwm)
     if(TACOS_PREVIEW_WM AND TACOS_XVFB_RUN AND TACOS_JWM)
         foreach(view IN ITEMS settings camera broker navigation)

@@ -11,8 +11,8 @@ import (
 
 // Observation is the six-field Broker payload, without the Analyzer IPC envelope.
 type Observation struct {
-	TargetID   string  `json:"targetId"`
 	ObserverID string  `json:"observerId"`
+	Team       string  `json:"team"`
 	Latitude   float64 `json:"latitude"`
 	Longitude  float64 `json:"longitude"`
 	Confidence float64 `json:"confidence"`
@@ -24,14 +24,19 @@ func validCoordinates(latitude, longitude float64) bool {
 		finite(longitude) && longitude >= -180 && longitude <= 180
 }
 
-func (o Observation) validate() error {
-	if o.TargetID == "" || o.ObserverID == "" {
-		return fmt.Errorf("targetId and observerId must be nonempty")
+func validateTeam(team string) error {
+	if team != "red" && team != "blue" && team != "unknown" {
+		return fmt.Errorf("team must be red, blue or unknown, got %q", team)
 	}
-	for _, c := range o.TargetID {
-		if c < '0' || c > '9' {
-			return fmt.Errorf("Observation targetId must be a decimal marker ID string")
-		}
+	return nil
+}
+
+func (o Observation) validate() error {
+	if o.ObserverID == "" || len(o.ObserverID) > 64 {
+		return fmt.Errorf("observerId must have 1 to 64 bytes")
+	}
+	if err := validateTeam(o.Team); err != nil {
+		return err
 	}
 	if !validCoordinates(o.Latitude, o.Longitude) || !finite(o.Confidence) || o.Confidence < 0 || o.Confidence > 1 {
 		return fmt.Errorf("invalid Observation coordinates or confidence")
@@ -86,7 +91,7 @@ func decodeRecord(data []byte, fields []string, value any) error {
 
 func parseObservation(data []byte) (Observation, error) {
 	var o Observation
-	if err := decodeRecord(data, []string{"targetId", "observerId", "latitude", "longitude", "confidence", "timestamp"}, &o); err != nil {
+	if err := decodeRecord(data, []string{"observerId", "team", "latitude", "longitude", "confidence", "timestamp"}, &o); err != nil {
 		return o, err
 	}
 	return o, o.validate()
@@ -94,12 +99,15 @@ func parseObservation(data []byte) (Observation, error) {
 
 func parseTarget(data []byte) (Target, error) {
 	var target Target
-	if err := decodeRecord(data, []string{"targetId", "latitude", "longitude", "probability", "lastSeenAt"}, &target); err != nil {
+	if err := decodeRecord(data, []string{"targetId", "team", "latitude", "longitude", "probability", "lastSeenAt"}, &target); err != nil {
 		return target, err
 	}
-	if target.TargetID == "" || !validCoordinates(target.Latitude, target.Longitude) ||
+	if err := validateTeam(target.Team); err != nil {
+		return target, err
+	}
+	if target.TargetID == "" || len(target.TargetID) > 128 || !validCoordinates(target.Latitude, target.Longitude) ||
 		!finite(target.Probability) || target.Probability < 0 || target.Probability > 1 {
-		return target, fmt.Errorf("invalid Target ID, coordinates or probability")
+		return target, fmt.Errorf("invalid Target ID (1 to 128 bytes), coordinates or probability")
 	}
 	return target, nil
 }

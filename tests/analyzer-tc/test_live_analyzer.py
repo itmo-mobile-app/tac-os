@@ -1,19 +1,20 @@
-"""Live Analyzer acceptance test (#142): the real camera -> device -> Observation -> IPC path.
+"""Live Analyzer acceptance test (#142, #187): the real device -> AI -> Observation -> IPC path.
 
 The program under test is the real `observation.tc`, compiled by `tacc` and run by `tacvm
---config` as its own OS process. The detections come from the Runtime camera client talking to
-the fake detector helper, the pose and time from the Runtime device providers. The expected
-coordinates are computed here with an independent implementation of
-`spec/analyzer-observation.md`, not copied from the .tc code.
+--config` as its own OS process. The person's box and band color come from the Runtime vision
+client talking to a deterministic helper that stands in for OpenRouter, the pose and time from
+the Runtime device providers. The expected coordinates are computed here with an independent
+implementation of `spec/analyzer-observation.md`, not copied from the .tc code.
 
-Failures must stay bounded: no hang, and no Observation for a failed camera, position or
-heading. A camera failure is a Runtime error that ends the Analyzer process (`.tc` cannot catch
-it), which this test pins down so that the behavior cannot change silently.
+Failures must stay bounded: no hang, and no Observation for a missing position or heading.
+An Observation is published only after a `present` result with a box (FR-2); every other status
+and every provider failure suppresses it. Cycles start at least one second apart.
 """
 import json
 import math
 import os
 from pathlib import Path
+import socket
 import stat
 import subprocess
 import sys
@@ -24,22 +25,27 @@ HERE = Path(__file__).resolve().parent
 EARTH_RADIUS_M = 6371000.0
 CONFIDENCE_MAX = 0.9
 CONFIDENCE_SCALE_M = 25.0
-FIELDS = {"type", "targetId", "observerId", "latitude", "longitude", "confidence", "timestamp"}
+TAN_HALF_HFOV = math.tan(math.radians(70.0 / 2))
+TAN_HALF_VFOV = TAN_HALF_HFOV * 9.0 / 16.0
+PERSON_HEIGHT_M = 1.7
+FIELDS = {"type", "observerId", "team", "latitude", "longitude", "confidence", "timestamp"}
 LAT, LON, HEADING = 59.9505, 30.311, 90.0
-# The fixed detections of the fake detector mode "two" (prototypes/marker-detect/ipc/source.go).
-TWO = [(17, 12.5, 3.2), (23, -8.4, 5.7)]
+# The box of the fake vision helper mode "present" (tests/vision/fake_helper.py).
+BOX = (0.1, 0.3, 0.4)  # x, w, h
 BOUND_S = 15
 
 
-def expected_observation(detection):
-    target_id, angle, distance = detection
-    bearing = math.radians((HEADING + angle) % 360.0)
+def expected_observation(lat=LAT, lon=LON, heading=HEADING):
+    x, w, h = BOX
+    angle = math.degrees(math.atan((2 * x + w - 1) * TAN_HALF_HFOV))
+    distance = PERSON_HEIGHT_M / (2 * h * TAN_HALF_VFOV) / math.cos(math.radians(angle))
+    bearing = math.radians((heading + angle) % 360.0)
     north = distance * math.cos(bearing)
     east = distance * math.sin(bearing)
-    latitude = LAT + math.degrees(north / EARTH_RADIUS_M)
-    longitude = LON + math.degrees(east / (EARTH_RADIUS_M * math.cos(math.radians(LAT))))
+    latitude = lat + math.degrees(north / EARTH_RADIUS_M)
+    longitude = lon + math.degrees(east / (EARTH_RADIUS_M * math.cos(math.radians(lat))))
     confidence = CONFIDENCE_MAX / (1.0 + distance / CONFIDENCE_SCALE_M)
-    return str(target_id), latitude, longitude, confidence
+    return latitude, longitude, confidence
 
 
 def compile_tc(tacc, source, output):
@@ -48,12 +54,13 @@ def compile_tc(tacc, source, output):
     assert done.returncode == 0, f"tacc failed for {source}:\n{done.stderr}"
 
 
-def write_config(directory, name, ipc, camera, mode, observer="phone-A", position=True,
-                 heading=True):
-    config = {"ipcSocket": str(ipc), "cameraHelper": str(camera), "cameraFakeMode": mode,
-              "app": {"observerId": observer}}
+def write_config(directory, name, ipc, observer="phone-A", position=True, heading=True,
+                 latitude=LAT, **app):
+    """`observer=None` omits the key; `latitude` overrides the Runtime position."""
+    app = app if observer is None else {"observerId": observer, **app}
+    config = {"ipcSocket": str(ipc), "app": app}
     if position:
-        config["position"] = {"latitude": LAT, "longitude": LON}
+        config["position"] = {"latitude": latitude, "longitude": LON}
     if heading:
         config["heading"] = HEADING
     path = directory / f"{name}.json"
@@ -61,15 +68,27 @@ def write_config(directory, name, ipc, camera, mode, observer="phone-A", positio
     return path
 
 
-def run_analyzer(tacvm, bytecode, config, environment=None):
+def run_analyzer(tacvm, bytecode, config, environment=None, packets=None):
+    """Run one Analyzer; `packets` are queued on a launcher update socket used as stdin."""
     started = time.monotonic()
     env = os.environ.copy()
     env.pop("TACOS_VISION_ALLOW_UPLOAD", None)
     env.pop("OPENROUTER_API_KEY", None)
     if environment is not None:
         env.update(environment)
-    done = subprocess.run([tacvm, str(bytecode), "--config", str(config)], text=True,
-                          env=env, capture_output=True, timeout=BOUND_S + 17)
+    launcher = analyzer_input = None
+    if packets is not None:
+        launcher, analyzer_input = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        for packet in packets:
+            launcher.send(json.dumps(packet).encode())
+    try:
+        done = subprocess.run([tacvm, str(bytecode), "--config", str(config)], text=True,
+                              env=env, capture_output=True, timeout=BOUND_S + 17,
+                              stdin=analyzer_input)
+    finally:
+        for end in (launcher, analyzer_input):
+            if end is not None:
+                end.close()
     return done, time.monotonic() - started
 
 
@@ -104,132 +123,197 @@ def start_map(tacvm, bytecode, directory, ipc):
     return process
 
 
-def check_two_observations(lines, before_ms, after_ms):
+def check_two_observations(lines, before_ms, after_ms, team, pose=(LAT, LON, HEADING)):
+    """Two cycles, one Observation each, with starts at least one second apart."""
     messages = [json.loads(line) for line in lines]
     assert len(messages) == 2, messages
-    for message, detection in zip(messages, TWO):
-        target_id, latitude, longitude, confidence = expected_observation(detection)
+    latitude, longitude, confidence = expected_observation(*pose)
+    for message in messages:
         assert set(message) == FIELDS, message
         assert message["type"] == "OBSERVATION"
-        assert message["targetId"] == target_id
+        assert message["team"] == team, message
         assert message["observerId"] == "phone-A"
         assert math.isclose(message["latitude"], latitude, abs_tol=1e-9), message
         assert math.isclose(message["longitude"], longitude, abs_tol=1e-9), message
         assert math.isclose(message["confidence"], confidence, abs_tol=1e-9), message
         assert type(message["timestamp"]) is int, message
         assert before_ms <= message["timestamp"] <= after_ms, message
-    # One frame: both Observations carry the same timestamp.
-    assert messages[0]["timestamp"] == messages[1]["timestamp"]
+    assert messages[1]["timestamp"] - messages[0]["timestamp"] >= 950, messages
 
 
-def case_two_detections(tacvm, analyzer, receiver, camera, directory, environment=None):
+def vision_env(directory, mode, color=""):
+    """Consented deterministic vision helper; `started` records each helper launch."""
+    helper = directory / "vision-helper"
+    if not helper.exists():
+        helper.write_text((HERE.parent / "vision" / "fake_helper.py").read_text(encoding="utf-8"),
+                          encoding="utf-8")
+        helper.chmod(0o700)
+    started = directory / "vision.pid"
+    started.unlink(missing_ok=True)
+    return {"TACOS_VISION_HELPER": str(helper),
+            "TACOS_VISION_IMAGE": str(directory / "consented-fixture.png"),
+            "TACOS_VISION_ALLOW_UPLOAD": "1",
+            "TACOS_TEST_VISION_STARTED": str(started),
+            "TACOS_TEST_VISION_MODE": mode,
+            "TACOS_TEST_VISION_COLOR": color}, started
+
+
+def case_two_cycles(tacvm, analyzer, receiver, directory):
     ipc = directory / "two.sock"
-    config = write_config(directory, "two", ipc, camera, "two")
+    config = write_config(directory, "two", ipc, cycles=2)
+    env, started = vision_env(directory, "present", "red")
     map_process = start_map(tacvm, receiver, directory, ipc)
     try:
         before = int(time.time() * 1000)
-        done, _ = run_analyzer(tacvm, analyzer, config, environment)
+        done, _ = run_analyzer(tacvm, analyzer, config, env)
         after = int(time.time() * 1000)
         assert done.returncode == 0, done.stderr
-        assert done.stdout.splitlines() == ["analyzer-sent 2", "analyzer-vision-unavailable"], done.stdout
+        assert done.stdout.splitlines() == ["analyzer-sent 1", "analyzer-sent 1"], done.stdout
         out, err = map_process.communicate(timeout=BOUND_S)
         assert map_process.returncode == 0, err
-        check_two_observations(out.splitlines(), before, after)
+        check_two_observations(out.splitlines(), before, after, "red")
     finally:
         if map_process.poll() is None:
             map_process.kill()
             map_process.communicate(timeout=3)
+    assert started.exists(), "present result must come from the vision helper"
     assert not ipc.exists(), "Map must remove its IPC socket after a normal shutdown"
 
 
-def case_empty_frame(tacvm, analyzer, camera, directory):
-    config = write_config(directory, "empty", directory / "empty.sock", camera, "empty")
-    done, _ = run_analyzer(tacvm, analyzer, config)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines() == ["analyzer-sent 0", "analyzer-vision-unavailable"], done.stdout
+def case_suppressed(tacvm, analyzer, directory):
+    """FR-2: without a `present` result with a box nothing is sent, so the absent Map is never
+    contacted."""
+    config = write_config(directory, "suppressed", directory / "suppressed.sock")
+    cases = [("absent", "analyzer-suppressed absent"),
+             ("uncertain", "analyzer-suppressed uncertain"),
+             ("present-no-box", "analyzer-rejected no-box"),
+             ("present-far", "analyzer-rejected distance")]
+    cases += [(mode, "analyzer-suppressed unavailable")
+              for mode in ("api-error", "invalid", "legacy-schema", "invalid-color", "empty")]
+    for mode, expected in cases:
+        env, started = vision_env(directory, mode, "red")
+        done, elapsed = run_analyzer(tacvm, analyzer, config, env)
+        assert done.returncode == 0, f"{mode}: {done.stderr}"
+        assert done.stdout.splitlines() == [expected], f"{mode}: {done.stdout}"
+        assert "IPC Map unavailable" not in done.stderr, f"{mode}: an Observation was sent"
+        assert started.exists(), f"{mode}: the vision helper was not consulted"
+        assert elapsed < BOUND_S
+    env, started = vision_env(directory, "present")
+    env.pop("TACOS_VISION_ALLOW_UPLOAD")
+    done, _ = run_analyzer(tacvm, analyzer, config, env)
+    assert done.stdout.splitlines() == ["analyzer-suppressed unavailable"], done.stdout
+    assert not started.exists(), "Helper started without consent"
 
 
-def case_map_absent(tacvm, analyzer, camera, directory):
-    config = write_config(directory, "absent", directory / "absent.sock", camera, "two")
-    done, elapsed = run_analyzer(tacvm, analyzer, config)
+def case_map_absent(tacvm, analyzer, directory):
+    config = write_config(directory, "absent", directory / "absent.sock")
+    env, _ = vision_env(directory, "present")
+    done, elapsed = run_analyzer(tacvm, analyzer, config, env)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines() == ["analyzer-sent -1", "analyzer-vision-unavailable"], done.stdout
+    assert done.stdout.splitlines() == ["analyzer-sent -1"], done.stdout
     assert "IPC Map unavailable" in done.stderr, done.stderr
     assert elapsed < BOUND_S
 
 
-def case_camera_failure(tacvm, analyzer, camera, directory, mode, code):
-    ipc = directory / f"{mode}.sock"
-    config = write_config(directory, mode, ipc, camera, mode)
-    done, elapsed = run_analyzer(tacvm, analyzer, config)
-    assert done.returncode != 0, f"{mode}: the Analyzer must not report success"
-    assert "analyzer-sent" not in done.stdout, done.stdout
-    assert code in done.stderr, done.stderr
-    assert elapsed < BOUND_S
-    assert not ipc.exists()
+def case_repeated_cycles(tacvm, analyzer, directory):
+    """A continuous run reports a repeated quiet state once instead of once per frame, and
+    waits one second between the starts of two cycles."""
+    quiet = write_config(directory, "quiet", directory / "quiet.sock", cycles=3)
+    env, _ = vision_env(directory, "absent")
+    done, elapsed = run_analyzer(tacvm, analyzer, quiet, env)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["analyzer-suppressed absent"], done.stdout
+    assert 2.0 <= elapsed < BOUND_S, elapsed
+
+    env, _ = vision_env(directory, "present-no-box")
+    no_box = write_config(directory, "repeat", directory / "repeat.sock", cycles=2)
+    done, _ = run_analyzer(tacvm, analyzer, no_box, env)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["analyzer-rejected no-box"], done.stdout
 
 
-def case_missing_sensor(tacvm, analyzer, camera, directory, name, message, **missing):
-    config = write_config(directory, name, directory / f"{name}.sock", camera, "two", **missing)
-    done, _ = run_analyzer(tacvm, analyzer, config)
+def case_host_pose(tacvm, analyzer, receiver, directory):
+    """The desktop launcher supplies the phone fix and the rear camera bearing (poseSource host).
+    Without a band color the team is unknown."""
+    pose = (59.9512, 30.3125, 135.0)
+    fix = {"status": "fix", "latitude": pose[0], "longitude": pose[1], "accuracyM": 8,
+           "headingDeg": 135}
+    ipc = directory / "host.sock"
+    config = write_config(directory, "host", ipc, position=False, heading=False,
+                          poseSource="host", cycles=2)
+    env, _ = vision_env(directory, "present")
+    map_process = start_map(tacvm, receiver, directory, ipc)
+    try:
+        before = int(time.time() * 1000)
+        # Only the newest packet counts, however long the queue grew during a vision call.
+        done, _ = run_analyzer(tacvm, analyzer, config, env, [{"status": "stale"}] * 20 + [fix])
+        after = int(time.time() * 1000)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.splitlines() == ["analyzer-sent 1", "analyzer-sent 1"], done.stdout
+        out, err = map_process.communicate(timeout=BOUND_S)
+        assert map_process.returncode == 0, err
+        check_two_observations(out.splitlines(), before, after, "unknown", pose)
+    finally:
+        if map_process.poll() is None:
+            map_process.kill()
+            map_process.communicate(timeout=3)
+
+    missing = [([], "analyzer-location-unavailable"),
+               ([{"status": "stale"}], "analyzer-location-unavailable"),
+               ([dict(fix, latitude=85.0)], "analyzer-location-unavailable"),
+               ([{k: v for k, v in fix.items() if k != "headingDeg"}], "analyzer-heading-unavailable"),
+               ([fix, {"status": "stopped"}], "analyzer-location-unavailable"),
+               ([fix] * 20 + [{"status": "stale"}], "analyzer-location-unavailable")]
+    single = write_config(directory, "host-single", ipc, position=False, heading=False,
+                          poseSource="host")
+    for packets, expected in missing:
+        env, started = vision_env(directory, "present")
+        done, _ = run_analyzer(tacvm, analyzer, single, env, packets)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.splitlines() == [expected], (packets, done.stdout)
+        assert not started.exists(), "no image may be uploaded without a pose"
+
+
+def case_invalid_config(tacvm, analyzer, directory, name, message, **missing):
+    config = write_config(directory, name, directory / f"{name}.sock", **missing)
+    env, started = vision_env(directory, "present")
+    done, _ = run_analyzer(tacvm, analyzer, config, env)
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines() == [message], done.stdout
-
-
-def case_vision(tacvm, analyzer, receiver, camera, directory):
-    helper = directory / "vision-helper"
-    helper.write_text((HERE.parent / "vision" / "fake_helper.py").read_text(encoding="utf-8"),
-                      encoding="utf-8")
-    helper.chmod(0o700)
-    started = directory / "vision.pid"
-    env = {"TACOS_VISION_HELPER": str(helper),
-           "TACOS_VISION_IMAGE": str(directory / "consented-fixture.png"),
-           "TACOS_TEST_VISION_STARTED": str(started),
-           "TACOS_TEST_VISION_MODE": "present"}
-    config = write_config(directory, "vision", directory / "vision.sock", camera, "empty")
-    disabled, _ = run_analyzer(tacvm, analyzer, config, env)
-    assert disabled.returncode == 0, disabled.stderr
-    assert disabled.stdout.splitlines() == ["analyzer-sent 0", "analyzer-vision-unavailable"]
-    assert not started.exists(), "Helper started without consent"
-    env["TACOS_VISION_ALLOW_UPLOAD"] = "1"
-    for status in ("present", "absent", "uncertain"):
-        result, _ = run_analyzer(tacvm, analyzer, config, dict(env, TACOS_TEST_VISION_MODE=status))
-        assert result.returncode == 0, result.stderr
-        lines = result.stdout.splitlines()
-        assert lines[:2] == ["analyzer-sent 0", "analyzer-vision " + status], lines
-        assert len(lines) == 3 and lines[2].startswith("analyzer-vision-result "), lines
-        parsed = json.loads(lines[2].split(" ", 1)[1])
-        assert parsed["status"] == status, parsed
-    # Failed cloud request cannot suppress the independently calculated IPC observations.
-    case_two_detections(tacvm, analyzer, receiver, camera, directory,
-                        dict(env, TACOS_TEST_VISION_MODE="api-error"))
-    assert started.exists()
+    assert not started.exists(), f"{name}: no image may be uploaded"
 
 
 def main():
-    tacc, tacvm, source, camera = sys.argv[1:]
+    tacc, tacvm, source = sys.argv[1:]
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         analyzer, receiver = directory / "analyzer.bc", directory / "receiver2.bc"
         compile_tc(tacc, Path(source), analyzer)
         compile_tc(tacc, HERE / "receiver2.tc", receiver)
 
-        case_two_detections(tacvm, analyzer, receiver, camera, directory)
-        case_empty_frame(tacvm, analyzer, camera, directory)
-        case_vision(tacvm, analyzer, receiver, camera, directory)
-        case_map_absent(tacvm, analyzer, camera, directory)
-        case_camera_failure(tacvm, analyzer, camera, directory, "camera-unavailable",
-                            "CAMERA_UNAVAILABLE")
-        case_camera_failure(tacvm, analyzer, camera, directory, "detection-failed",
-                            "DETECTION_FAILED")
-        case_missing_sensor(tacvm, analyzer, camera, directory, "no-position",
+        case_two_cycles(tacvm, analyzer, receiver, directory)
+        case_suppressed(tacvm, analyzer, directory)
+        case_map_absent(tacvm, analyzer, directory)
+        case_repeated_cycles(tacvm, analyzer, directory)
+        case_host_pose(tacvm, analyzer, receiver, directory)
+        case_invalid_config(tacvm, analyzer, directory, "no-position",
                             "analyzer-location-unavailable", position=False)
-        case_missing_sensor(tacvm, analyzer, camera, directory, "no-heading",
+        case_invalid_config(tacvm, analyzer, directory, "far-north",
+                            "analyzer-location-unavailable", latitude=85.0)
+        case_invalid_config(tacvm, analyzer, directory, "no-heading",
                             "analyzer-heading-unavailable", heading=False)
-        case_missing_sensor(tacvm, analyzer, camera, directory, "no-observer",
+        case_invalid_config(tacvm, analyzer, directory, "empty-observer",
                             "analyzer-missing-observer", observer="")
-    print("analyzer_tc_live_e2e passed: 0/2 detections, absent Map, camera, position, "
-          "heading and observer failures, separate vision statuses and fallback")
+        case_invalid_config(tacvm, analyzer, directory, "no-observer",
+                            "analyzer-missing-observer", observer=None)
+        case_invalid_config(tacvm, analyzer, directory, "long-observer",
+                            "analyzer-invalid-observer", observer="o" * 65)
+        case_invalid_config(tacvm, analyzer, directory, "bad-cycles",
+                            "analyzer-invalid-cycles", cycles=-1)
+        case_invalid_config(tacvm, analyzer, directory, "bad-pose-source",
+                            "analyzer-invalid-pose-source", poseSource="phone")
+    print("analyzer_tc_live_e2e passed: AI-gated cycles one second apart, team, suppression, "
+          "absent Map, launcher pose, position, heading and configuration failures")
 
 
 if __name__ == "__main__":

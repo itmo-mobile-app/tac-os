@@ -127,7 +127,7 @@ func positiveScenario(parent context.Context, root, dir string, b binaries, outp
 	observer := filepath.Base(dir)
 	timestamp := time.Now().UnixMilli()
 	payload, err := json.Marshal(map[string]any{
-		"targetId": "17", "observerId": observer,
+		"observerId": observer, "team": "red",
 		"latitude": 59.9500, "longitude": 30.3110,
 		"confidence": 0.8, "timestamp": timestamp,
 	})

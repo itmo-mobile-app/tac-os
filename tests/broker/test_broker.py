@@ -9,12 +9,12 @@ from pathlib import Path
 
 
 OBSERVATION = (
-    b'{"targetId":"17","observerId":"fixture","latitude":0.5,"longitude":0.25,'
+    b'{"observerId":"fixture","team":"red","latitude":0.5,"longitude":0.25,'
     b'"confidence":0.8,"timestamp":1800000000000}'
 )
 TARGETS = [
-    b'{"targetId":"17", "latitude":0.5,"longitude":0.25,"probability":0.8,"lastSeenAt":1800000000000}',
-    b'{"targetId":"17", "latitude":0.75,"longitude":0.25,"probability":0.9,"lastSeenAt":1800000000500}',
+    b'{"targetId":"17", "team":"red", "latitude":0.5,"longitude":0.25,"probability":0.8,"lastSeenAt":1800000000000}',
+    b'{"targetId":"17", "team":"red", "latitude":0.75,"longitude":0.25,"probability":0.9,"lastSeenAt":1800000000500}',
 ]
 FAULT_PROBE = """
 fun main() {

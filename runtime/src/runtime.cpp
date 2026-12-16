@@ -3,7 +3,6 @@
 #include "device_state.hpp"
 #include "data_helpers.hpp"
 #include "window_manager_client.hpp"
-#include "camera_detector_client.hpp"
 #include "camera_preview.hpp"
 #include "vision_client.hpp"
 
@@ -18,6 +17,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <chrono>
+#include <thread>
 #include <poll.h>
 #include <algorithm>
 #include <cmath>
@@ -161,8 +161,8 @@ void validate_observation(const std::string& text) {
 
     const char* required[] = {
         "type",
-        "targetId",
         "observerId",
+        "team",
         "latitude",
         "longitude",
         "confidence",
@@ -182,27 +182,17 @@ void validate_observation(const std::string& text) {
         throw RuntimeError("IPC invalid message type");
     }
 
-    if (!message["targetId"].is_string()) {
-        throw RuntimeError("IPC invalid targetId");
-    }
-
-    const auto target_id =
-        message["targetId"].get<std::string>();
-
-    if (target_id.empty() ||
-        !std::all_of(
-            target_id.begin(),
-            target_id.end(),
-            [](unsigned char c) {
-                return c >= '0' && c <= '9';
-            }
-        )) {
-        throw RuntimeError("IPC invalid targetId");
-    }
-
+    // spec/data-model.md: a nonempty observerId of at most 64 UTF-8 bytes.
     if (!message["observerId"].is_string() ||
-        message["observerId"].get<std::string>().empty()) {
+        message["observerId"].get<std::string>().empty() ||
+        message["observerId"].get<std::string>().size() > 64) {
         throw RuntimeError("IPC invalid observerId");
+    }
+
+    const auto& team = message["team"];
+    if (!team.is_string() ||
+        (team != "red" && team != "blue" && team != "unknown")) {
+        throw RuntimeError("IPC invalid team");
     }
 
     auto valid_number = [&](const char* field,
@@ -545,14 +535,6 @@ Value window_poll_event_handler(Runtime &runtime, std::ostream &,
       runtime.window_poll_event(static_cast<int>(args[0].int_value)));
 }
 
-Value camera_detect_markers_handler(
-    Runtime& runtime,
-    std::ostream&,
-    const std::vector<Value>&
-) {
-    return Value::string_value_of(runtime.camera_detect_markers());
-}
-
 Value ipc_listen_handler(
     Runtime& runtime,
     std::ostream&,
@@ -626,7 +608,6 @@ const Runtime::FunctionEntry* Runtime::find_function(const std::string& name) {
         {"runtime.launchConfig", {0, [](Runtime& runtime, std::ostream&, const std::vector<Value>&) {
             return Value::string_value_of(runtime.launch_config_);
         }}},
-        {"camera.detectMarkers", {0, &camera_detect_markers_handler}},
         {"camera.preview", {0, [](Runtime& runtime, std::ostream&, const std::vector<Value>&) {
             return Value::int_value_of(detail::camera_preview(runtime, runtime.preview_source_));
         }}},
@@ -638,6 +619,18 @@ const Runtime::FunctionEntry* Runtime::find_function(const std::string& name) {
                 throw RuntimeError("vision.status: argument must be a String");
             }
             return Value::string_value_of(detail::vision_status(args[0].string_value));
+        }}},
+        {"vision.teamColor", {1, [](Runtime&, std::ostream&, const std::vector<Value>& args) {
+            if (args[0].kind != ValueKind::String) {
+                throw RuntimeError("vision.teamColor: argument must be a String");
+            }
+            return Value::string_value_of(detail::vision_team_color(args[0].string_value));
+        }}},
+        {"vision.bbox", {1, [](Runtime&, std::ostream&, const std::vector<Value>& args) {
+            if (args[0].kind != ValueKind::String) {
+                throw RuntimeError("vision.bbox: argument must be a String");
+            }
+            return Value::string_value_of(detail::vision_bbox(args[0].string_value));
         }}},
         {"window.create", {3, &window_create}},
         {"window.beginFrame", {4, &window_begin_frame}},
@@ -719,6 +712,13 @@ const Runtime::FunctionEntry* Runtime::find_function(const std::string& name) {
         {"time.nowMs", {0, [](Runtime& runtime, std::ostream&, const std::vector<Value>&) {
             return Value::int_value_of(runtime.device_->now_ms());
         }}},
+        {"time.sleep", {1, [](Runtime&, std::ostream&, const std::vector<Value>& args) {
+            if (args[0].kind != ValueKind::Int || args[0].int_value < 0 || args[0].int_value > 60000) {
+                throw RuntimeError("time.sleep: duration must be an Int from 0 to 60000 ms");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(args[0].int_value));
+            return Value::int_value_of(0);
+        }}},
         {"json.arrayLength", {1, &detail::json_array_length}},
         {"json.arrayObject", {2, &detail::json_array_object}},
         {"json.hasKey", {2, &detail::json_has_key}},
@@ -763,7 +763,6 @@ Runtime::Runtime(
       wm_socket_path_(std::move(wm_socket_path)),
       ipc_socket_path_(std::move(ipc_socket_path)),
       preview_source_(std::move(camera_options.preview_source)),
-      camera_(std::make_unique<detail::CameraDetectorClient>(std::move(camera_options))),
       broker_(std::make_unique<detail::BrokerClient>()),
       device_(std::make_unique<detail::DeviceState>(std::move(device_options))) {}
 
@@ -778,7 +777,6 @@ Runtime::~Runtime() {
   }
 
   disconnect_wm_events();
-  camera_.reset();
 
   if (ipc_connection_fd_ != -1) {
     ::close(ipc_connection_fd_);
@@ -1007,10 +1005,6 @@ const std::string& Runtime::ipc_socket_path() const {
     return ipc_socket_path_;
 }
 
-
-std::string Runtime::camera_detect_markers() {
-    return camera_->detect_markers();
-}
 
 void Runtime::ipc_listen() {
     if (ipc_listen_fd_ != -1) {

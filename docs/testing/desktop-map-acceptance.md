@@ -9,15 +9,16 @@ machine and identify which runs used a phone.
 
 | Question | Current behavior in the desktop window |
 | --- | --- |
-| Does the camera identify people or their teams? | It shows a local preview. The color in the toolbar is the operator's own selection. |
-| Does a frame supply anyone's position? | The only live position shown here comes from the operator's phone with browser permission. |
-| Does the compass show where the camera points? | It shows the top edge of a flat handset. Holding it upright hides the heading. GPS and video can continue. |
-| Does a green network indicator mean that player markers are synchronized? | It confirms a successful round trip to the Broker. The desktop window exchanges diagnostic messages only. |
+| Does the camera identify people or their teams? | With `--observer-id`, the Analyzer sends a mark only after the AI confirms a person with a box in the frame (FR-2). The team comes from the red or blue bracelet: own team green, opponent red, unknown color gray with `?`. People are not identified. |
+| Does a frame supply anyone's position? | With `--observer-id`, a confirmed person becomes one Observation from the phone position, the rear-camera heading and the angle and distance derived from the person's box. |
+| Does Map show where the camera points? | No. Map draws no compass. The phone page shows the rear-camera heading, and the Analyzer uses it only for its calculation. Laying the phone flat hides the heading. GPS and video can continue. |
+| Does a green network indicator mean that player markers are synchronized? | It confirms a successful round trip to the Broker. With `--observer-id`, Map also publishes its Observations and shows Targets from `targets.updated`. |
 
-These four capabilities are outside the delivered desktop feature set.
-Do not treat successful hardware checks as acceptance of those items.
-The [desktop contract](../../spec/map-rendering.md#desktop-broker-connection)
-describes the distinction from the separately configured Map client.
+Without `--observer-id` the window shows the local preview and diagnostics
+only. Do not treat successful hardware checks of sections 1–5 as acceptance
+of the tactical marks; record section 6 separately.
+The [desktop contract](../../spec/map-rendering.md#tactical-marks-in-the-desktop-map)
+describes the marks and the distinction from the separately configured Map client.
 
 ## 1. Record the environment and build
 
@@ -90,9 +91,10 @@ test -c /dev/video42 && v4l2-ctl -d /dev/video42 --info
    an outside-map status without a dot pinned to the edge. For an in-bounds
    check, use a map that actually covers the phone's location. Use fit to
    distinguish a point outside the zoomed view from one outside the image.
-5. Lay the phone flat, screen up. If the browser supplies absolute orientation,
-   check that a heading appears. Raise the phone upright and verify that
-   the heading disappears while the position remains available.
+5. Hold the phone upright (not flat) with the rear camera facing the scene. If the
+   browser supplies absolute orientation, check that the phone page shows a
+   heading that follows the camera when you turn. Lay the phone flat and
+   verify that the heading disappears while the position remains available.
 6. Click the camera button. Confirm that the picture changes in the same
    window and that no separate scrcpy window opens. Keep the page visible
    for at least 35 seconds. A position without a fresh reading must expire.
@@ -152,9 +154,56 @@ ctest --test-dir build/platform-check -N -R "$checks"
 ctest --test-dir build/platform-check --output-on-failure --no-tests=error -R "$checks"
 ```
 
-The reference configuration listed 24 checks. Investigate missing X11,
+The reference configuration listed 24 checks; #187 tactical marks add
+`map_session_desktop_analyzer`, so expect 25. Investigate missing X11,
 phone-page or preview tests before comparing counts. A passing subset
 does not establish that the omitted cases ran.
+
+## 6. Check tactical marks
+
+Follow the README section on the
+[installation order for tactical marks](../../README.md#тактические-отметки-порядок-установки-и-запуска).
+This check needs the client build from section 1, `openrouter-vision` on
+`PATH`, the phone connected by USB as in section 3, and a person who agrees
+to be photographed wearing a red or blue bracelet. The Analyzer works only
+with the USB phone camera (`/dev/video42`), because the phone heading
+describes only that camera. While the camera is live and the phone supplies
+a fix and heading, the latest frame is uploaded to OpenRouter at most once a
+second. Use only scenes that are permitted for the provider and keep the API
+key out of logs.
+
+```sh
+go -C tools/openrouter-vision build -o "$HOME/.local/bin/openrouter-vision" .
+export PATH="$HOME/.local/bin:$PATH"
+export TACOS_VISION_ALLOW_UPLOAD=1
+read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY
+./start-map --client-dir "$profile" --team-color blue --live-phone-position --observer-id phone-A
+```
+
+1. Start sharing on the phone and hold it in landscape with the rear camera
+   facing the scene, so that people look upright in the Map camera tile
+   (the Analyzer assumes such a 16:9 frame). Start the camera in Map. The terminal shows one
+   Analyzer state at a time, for example `analyzer-suppressed absent` while
+   nobody is in view. Without a fix or heading it shows
+   `analyzer-location-unavailable` or `analyzer-heading-unavailable` and
+   uploads nothing.
+2. Point the camera at the person with the bracelet, keeping the whole
+   person in the frame. Expect `analyzer-sent 1` and a mark with a blue ring
+   at the computed position: red fill for a red bracelet (opponent of team
+   blue), green for a blue one (teammate), gray with `?` when the AI reports
+   no bracelet color.
+3. Point the camera at a scene without a person, for example the bracelet
+   alone. Expect `analyzer-suppressed absent` or `uncertain` and no new mark.
+4. Unset `TACOS_VISION_ALLOW_UPLOAD` and restart. Expect
+   `analyzer-suppressed unavailable` and no upload.
+5. Start the server from section 4, or `./start-server --host IP` on a
+   separate computer, and a second client with another `--observer-id`, for
+   example `phone-B`, and `--team-color red`. Marks are shown only in clients
+   started with this option. Connect both windows to the Broker (gear, then
+   network settings). A mark from the first client should appear in both
+   windows with a white ring after Target Service publishes
+   `targets.updated` and replace older blue-ringed marks of the same team.
+   The fill follows each window's own team.
 
 ## Acceptance record
 

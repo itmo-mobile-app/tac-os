@@ -19,16 +19,17 @@ type observerKey struct {
 }
 
 type recoveredObservation struct {
-	value aggregation.Observation
+	value aggregation.AssignedObservation
 	stamp acceptedStamp
 }
 
-const createObservations = "CREATE TABLE observations (target_id TEXT, observer_id TEXT, latitude REAL, longitude REAL, confidence REAL, timestamp INTEGER, normalized_timestamp INTEGER);"
-const createTargets = "CREATE TABLE targets (target_id TEXT, latitude REAL, longitude REAL, probability REAL, last_seen_at INTEGER);"
+const createObservations = "CREATE TABLE observations (target_id TEXT, observer_id TEXT, team TEXT, latitude REAL, longitude REAL, confidence REAL, timestamp INTEGER, normalized_timestamp INTEGER);"
+const createTargets = "CREATE TABLE targets (target_id TEXT, team TEXT, latitude REAL, longitude REAL, probability REAL, last_seen_at INTEGER);"
 
 var observationColumns = []dbclient.Column{
 	{Name: "target_id", Type: "TEXT"},
 	{Name: "observer_id", Type: "TEXT"},
+	{Name: "team", Type: "TEXT"},
 	{Name: "latitude", Type: "REAL"},
 	{Name: "longitude", Type: "REAL"},
 	{Name: "confidence", Type: "REAL"},
@@ -38,6 +39,7 @@ var observationColumns = []dbclient.Column{
 
 var targetColumns = []dbclient.Column{
 	{Name: "target_id", Type: "TEXT"},
+	{Name: "team", Type: "TEXT"},
 	{Name: "latitude", Type: "REAL"},
 	{Name: "longitude", Type: "REAL"},
 	{Name: "probability", Type: "REAL"},
@@ -100,16 +102,22 @@ func (s *service) initSchema(ctx context.Context) error {
 	now := s.now().UnixMilli()
 	latest := make(map[observerKey]recoveredObservation)
 	seen := make(map[string]map[string]acceptedStamp)
+	// Every stored row of a target, not only the latest per observer, must share its team.
+	teams := make(map[string]string)
 	for _, row := range observations.Rows {
-		var o aggregation.Observation
+		var o aggregation.AssignedObservation
 		var normalized int64
-		if err := decodeRow(row, &o.TargetID, &o.ObserverID, &o.Latitude, &o.Longitude, &o.Confidence, &o.Timestamp, &normalized); err != nil {
+		if err := decodeRow(row, &o.TargetID, &o.ObserverID, &o.Team, &o.Latitude, &o.Longitude, &o.Confidence, &o.Timestamp, &normalized); err != nil {
 			return err
 		}
-		if aggregation.Validate(o) != nil || normalized <= 0 || normalized > o.Timestamp ||
+		if o.TargetID == "" || aggregation.Validate(o.Observation) != nil || normalized <= 0 || normalized > o.Timestamp ||
 			o.Timestamp-normalized > aggregation.FutureToleranceMs || normalized > now {
 			return errors.New("invalid persisted Observation or normalized timestamp")
 		}
+		if team, ok := teams[o.TargetID]; ok && team != o.Team {
+			return errors.New("persisted Observations of one target have different teams")
+		}
+		teams[o.TargetID] = o.Team
 		key := observerKey{o.TargetID, o.ObserverID}
 		stamp := acceptedStamp{raw: o.Timestamp, normalized: normalized}
 		if prev, ok := latest[key]; ok {
@@ -124,7 +132,7 @@ func (s *service) initSchema(ctx context.Context) error {
 		latest[key] = recoveredObservation{o, stamp}
 	}
 
-	active := make([]aggregation.Observation, 0, len(latest))
+	active := make([]aggregation.AssignedObservation, 0, len(latest))
 	for key, entry := range latest {
 		if seen[key.target] == nil {
 			seen[key.target] = make(map[string]acceptedStamp)
@@ -136,7 +144,7 @@ func (s *service) initSchema(ctx context.Context) error {
 	saved := make([]aggregation.Target, 0, len(targets.Rows))
 	for _, row := range targets.Rows {
 		var target aggregation.Target
-		if err := decodeRow(row, &target.TargetID, &target.Latitude, &target.Longitude, &target.Probability, &target.LastSeenAt); err != nil {
+		if err := decodeRow(row, &target.TargetID, &target.Team, &target.Latitude, &target.Longitude, &target.Probability, &target.LastSeenAt); err != nil {
 			return err
 		}
 		if seen[target.TargetID] == nil {

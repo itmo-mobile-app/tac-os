@@ -7,8 +7,9 @@ Status: draft
 `tac-os` is an educational project that implements a simplified Android-like platform on top of Linux.
 
 The concrete target scenario for the mobile application is a tool that simplifies opponent detection
-during an airsoft game: the application recognizes an opponent's marker through the camera and shows
-their position on a shared tactical map in real time, for the whole team to see.
+during an airsoft game: the application recognizes a player through the camera, takes their team from
+the color of their bracelet and shows their position on a shared tactical map in real time, for the
+whole team to see.
 
 Stakeholders, the problem domain, and functional and non-functional requirements are described in
 `docs/requirements.md`.
@@ -35,9 +36,9 @@ The project is intended to demonstrate and study the core ideas behind a mobile 
 A client device should be able to:
 
 1. receive a camera frame;
-2. demonstrate AI-based recognition of a visible player/target in camera imagery, while using
-   the ArUco marker as the existing identity and geometry source;
-3. estimate target direction and distance;
+2. recognize a visible player, their image box and the color of their team bracelet with an AI
+   vision model;
+3. estimate target direction and distance from the image box;
 4. calculate target coordinates using the device position and orientation;
 5. create an observation;
 6. send the observation to the central system;
@@ -46,7 +47,7 @@ A client device should be able to:
 
 Each local `Observation` has a `confidence` assigned by Analyzer, whereas an
 aggregated `Target` has a separate `probability` calculated by Target Service.
-The detector itself does not return `confidence` (`spec/data-model.md`).
+The vision model itself does not return `confidence` (`spec/analyzer-observation.md`).
 
 Fresh independent observations from multiple clients increase confidence in the aggregated target state.
 Old observations lose weight over time.
@@ -98,12 +99,12 @@ Tactical App
 
 Responsible for:
 
-- calling the Runtime Camera API for ArUco marker ids, angles, and distances;
-- supporting the required AI recognition demonstration (vision-model integration pending review);
+- calling the Runtime vision API for the presence, image box and bracelet color of a player in the
+  latest frame of the USB phone camera;
 - reading device position and orientation;
-- deriving observation confidence (policy proposed in `spec/analyzer-observation.md`, pending review);
-- calculating target coordinates using detections and device pose;
-- creating observations.
+- deriving observation confidence (policy in `spec/analyzer-observation.md`);
+- calculating target coordinates from the image box and device pose;
+- creating observations with the team of the bracelet color.
 
 ### Map
 
@@ -115,27 +116,22 @@ Responsible for:
 - receiving local observations through IPC;
 - receiving aggregated updates from the central system.
 
-Camera capture and ArUco recognition belong to the **private Go + OpenCV Marker
-Detector Linux process**, accessible only through the C++ Runtime Camera API.
-Runtime starts and manages this auxiliary process. It does not execute `.tc`
-application logic and is not a third Tactical App process.
-
-The agreed initial signature `camera.detectMarkers() -> String` returns a JSON
-array of `id`, `relativeAngle` and `distance` in a String. The VM supports
-native `Float`; typed detection collections still await a contract.
+The ArUco marker detector and `camera.detectMarkers()` were removed in #187; the
+bracelet gives the team, not the identity of a player. The desktop launcher
+supplies the latest frame of the USB phone camera as the still image of
+`vision.recognize() -> String` (`spec/runtime-api.md`). Runtime passes it to the
+separate `openrouter-vision` helper executable, which does not execute `.tc`
+application logic and is not a third Tactical App process. The model reports
+only presence, the image box and the bracelet color; Analyzer calculates the
+angle, distance and coordinates.
 
 The coordinator approved OpenRouter for the demonstration under the NFR-1/C-8 exception.
 The December sprint acceptance criteria are recorded in `docs/requirements.md` (FR-2, FR-6).
-The private detector socket uses JSON Lines
-(`spec/camera-detector-protocol.md`). The Go helper and the C++ Runtime client
-are implemented; direct C++ tests cover the String API with synthetic detections,
-transport failures and cleanup (`docs/testing/camera-runtime.md`). This does not
-add typed detections or a `.tc` JSON parser.
 
 Analyzer sends completed coordinate-bearing `Observation` messages to Map over the
 Unix-domain socket defined in `spec/ipc.md`. Map forwards the six domain
-fields to the TCP Broker, where Target Service computes `Target.probability`
-from observations (`spec/broker-protocol.md`).
+fields to the TCP Broker, where Target Service assigns observations to targets
+and computes `Target.probability` (`spec/broker-protocol.md`).
 
 Each process runs in its own VM instance.
 
@@ -167,6 +163,7 @@ The Broker does not contain target-related business logic.
 Responsible for:
 
 - receiving observations;
+- assigning each observation to a target of the same team (`targetId`);
 - aggregating observations from multiple clients;
 - updating target state;
 - calculating probability and time decay;

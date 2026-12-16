@@ -29,7 +29,7 @@ function openPage(wakeLock) {
     },
     clearWatch: () => { page.fix = null; },
   };
-  vm.runInNewContext(script, {
+  const context = {
     document, window: document, navigator: {geolocation, wakeLock},
     Date: {now: () => page.now},
     AbortSignal: {timeout: () => undefined},
@@ -45,11 +45,13 @@ function openPage(wakeLock) {
       requests.push({body: JSON.parse(options.body), fail: reject,
         reply: status => resolve({status, ok: status >= 200 && status < 300})});
     }),
-  });
+  };
+  vm.runInNewContext(script, context);
   return Object.assign(page, {
-    elements, requests, listeners,
+    elements, requests, listeners, context,
+    // An upright phone (beta 90) points its rear camera at alpha's compass complement.
     turn(alpha, overrides = {}) {
-      listeners.deviceorientationabsolute({absolute: true, alpha, beta: 0, gamma: 0, ...overrides});
+      listeners.deviceorientationabsolute({absolute: true, alpha, beta: 90, gamma: 0, ...overrides});
     },
     read(latitude) {
       page.fix({timestamp: page.now, coords: {latitude, longitude: 1, accuracy: 12}});
@@ -314,7 +316,28 @@ test("a reconnect reading arriving after Stop is ignored", async () => {
   assert.deepEqual(page.requests.map(req => req.body.status), ["waiting", "waiting", "stopped"]);
 });
 
-test("only flat absolute readings accompany a live fix and expire independently", async () => {
+test("the rear camera bearing follows the W3C rotation of the handset", () => {
+  const azimuth = openPage().context.cameraAzimuth;
+  const cases = [
+    // [alpha, beta, gamma, bearing]: upright in portrait, the camera faces 360 - alpha.
+    [0, 90, 0, 0], [90, 90, 0, 270], [270, 90, 0, 90], [30, 90, 0, 330],
+    // Tilted up to 30 degrees forward or backward, the bearing is unchanged.
+    [90, 70, 0, 270], [90, 110, 0, 270],
+    // Upright, a turn about the handset's long axis (gamma) turns the camera too.
+    [0, 90, 45, 315],
+    // Landscape with a long edge up: the rear camera faces the horizon.
+    [0, 0, -90, 90], [0, 0, 90, 270],
+  ];
+  for (const [alpha, beta, gamma, expected] of cases) {
+    assert.equal(azimuth(alpha, beta, gamma), expected, `${alpha}/${beta}/${gamma}`);
+  }
+  // Flat screen up or down, or tilted more than 30 degrees: the camera has no horizontal bearing.
+  for (const [alpha, beta, gamma] of [[0, 0, 0], [120, 180, 0], [0, 50, 0], [0, 130, 0], [0, 0, 20]]) {
+    assert.equal(azimuth(alpha, beta, gamma), null, `${alpha}/${beta}/${gamma}`);
+  }
+});
+
+test("only upright absolute readings accompany a live fix and expire independently", async () => {
   const page = openPage();
   assert.equal(page.listeners.deviceorientationabsolute, undefined);
   page.elements.start.onclick();
@@ -323,7 +346,7 @@ test("only flat absolute readings accompany a live fix and expire independently"
   for (const alpha of [null, NaN, -1, 360]) page.turn(alpha);
   page.turn(100, {absolute: false});
   page.turn(80, {beta: null});
-  page.turn(60, {gamma: 20});
+  page.turn(60, {beta: 0});
   page.read(1);
   assert.equal("headingDeg" in page.requests[1].body, false);
   page.requests[1].reply(204);
@@ -351,7 +374,7 @@ test("only flat absolute readings accompany a live fix and expire independently"
   page.turn(1);
   page.compassTick();
   assert.equal(page.requests.length, 5, "wraparound from 0 to 359 should not send a heartbeat");
-  page.turn(2, {beta: 16});
+  page.turn(2, {beta: 30});
   page.compassTick();
   assert.equal("headingDeg" in page.requests[5].body, false);
   page.hide();

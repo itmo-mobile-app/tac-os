@@ -111,12 +111,15 @@ std::string read_reply(int fd, Clock::time_point deadline) {
 Json validated_reply(const std::string& reply) {
     if (reply.empty() || reply.size() > max_reply_bytes) return {};
     auto value = Json::parse(reply, nullptr, false);
-    if (!value.is_object() || value.size() != 2 || !value.contains("status") ||
-        !value["status"].is_string() || !value.contains("bbox")) return {};
+    if (!value.is_object() || value.size() != 3 || !value.contains("status") ||
+        !value["status"].is_string() || !value.contains("bbox") ||
+        !value.contains("teamColor")) return {};
 
     const auto& status = value["status"];
     const auto& box = value["bbox"];
+    const auto& color = value["teamColor"];
     if (status != "present" && status != "absent" && status != "uncertain") return {};
+    if (!color.is_null() && (status != "present" || (color != "red" && color != "blue"))) return {};
     if (box.is_null()) return value;
     if (status != "present" || !box.is_object() || box.size() != 4) return {};
     for (const auto* key : {"x", "y", "w", "h"}) {
@@ -159,6 +162,19 @@ std::string vision_recognize() {
 std::string vision_status(const std::string& reply) {
     const auto result = validated_reply(reply);
     return result.is_null() ? std::string{} : result["status"].get<std::string>();
+}
+
+// The box as a flat JSON object, readable with the `.tc` JSON helpers; empty when absent.
+std::string vision_bbox(const std::string& reply) {
+    const auto result = validated_reply(reply);
+    if (result.is_null() || result["bbox"].is_null()) return {};
+    return result["bbox"].dump();
+}
+
+std::string vision_team_color(const std::string& reply) {
+    const auto result = validated_reply(reply);
+    if (result.is_null() || result["teamColor"].is_null()) return {};
+    return result["teamColor"].get<std::string>();
 }
 
 } // namespace tacos::runtime::detail

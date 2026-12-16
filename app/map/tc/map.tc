@@ -24,7 +24,7 @@ fun roundedPixel(value: Float, size: Int): Int {
 }
 
 fun windowFixture() {
-    const targetId: String = "17";
+    const targetId: String = "phone-A:1800000000100";
     const latitude: Float = 59.9500;
     const longitude: Float = 30.3110;
     const probability: Float = 0.9;
@@ -86,34 +86,83 @@ fun appendObject(array: String, object: String): String {
     return text.concat(text.concat(array, ","), object);
 }
 
-// Marker IDs are in 0..71. Keep one bounded record per ID.
-fun markerNumber(id: String): Int {
-    let marker: Int = 0;
-    while (marker < 72) {
-        if (id == text.fromInt(marker)) { return marker; }
-        marker = marker + 1;
-    }
-    return -1;
+// The JSON helpers read at most 72 array elements, so a state keeps at most 64 records.
+fun maxMarks(): Int {
+    return 64;
 }
 
-fun putMarker(state: String, id: String, data: String): String {
-    let updated: String = "[";
+fun hasMarker(state: String, id: String): Bool {
     const count: Int = json.arrayLength(state);
     let index: Int = 0;
     while (index < count) {
+        if (json.getString(json.arrayObject(state, index), "id") == id) { return true; }
+        index = index + 1;
+    }
+    return false;
+}
+
+// The record with the smallest lastSeenAt; the first of equal ones.
+fun oldestIndex(state: String): Int {
+    const count: Int = json.arrayLength(state);
+    let oldest: Int = 0;
+    let index: Int = 1;
+    while (index < count) {
+        if (json.getInt(json.arrayObject(state, index), "lastSeenAt") <
+            json.getInt(json.arrayObject(state, oldest), "lastSeenAt")) {
+            oldest = index;
+        }
+        index = index + 1;
+    }
+    return oldest;
+}
+
+// Keep one record per id. A full state drops its oldest record for a new id, unless the
+// new record is older still.
+fun putMarker(state: String, id: String, data: String): String {
+    let dropped: Int = -1;
+    const count: Int = json.arrayLength(state);
+    if (count >= maxMarks()) {
+        if (!hasMarker(state, id)) {
+            dropped = oldestIndex(state);
+            if (json.getInt(data, "lastSeenAt") < json.getInt(json.arrayObject(state, dropped), "lastSeenAt")) {
+                return state;
+            }
+        }
+    }
+    let updated: String = "[";
+    let index: Int = 0;
+    while (index < count) {
         const previous: String = json.arrayObject(state, index);
-        if (json.getString(previous, "targetId") != id) {
-            updated = appendObject(updated, previous);
+        if (index != dropped) {
+            if (json.getString(previous, "id") != id) {
+                updated = appendObject(updated, previous);
+            }
         }
         index = index + 1;
     }
     return text.concat(appendObject(updated, data), "]");
 }
 
+fun removeMarker(state: String, id: String): String {
+    let updated: String = "[";
+    const count: Int = json.arrayLength(state);
+    let index: Int = 0;
+    while (index < count) {
+        const previous: String = json.arrayObject(state, index);
+        if (json.getString(previous, "id") != id) { updated = appendObject(updated, previous); }
+        index = index + 1;
+    }
+    return text.concat(updated, "]");
+}
+
 // Canonicalize before storage: even a whitespace-heavy 64 KiB input cannot
-// expand the bounded, 72-record state past the JSON helpers' per-call limit.
+// expand the bounded state past the JSON helpers' per-call limit, because the validated
+// targetId is at most 128 bytes (spec/data-model.md). `id` is the server targetId of a
+// Target, or the team of local evidence.
 fun markerRecord(source: String, id: String, probabilityKey: String, timeKey: String): String {
-    let data: String = text.concat("{\"targetId\":", json.quote(id));
+    let data: String = text.concat("{\"id\":", json.quote(id));
+    data = text.concat(data, ",\"team\":");
+    data = text.concat(data, json.quote(json.getString(source, "team")));
     data = text.concat(data, ",\"latitude\":");
     data = text.concat(data, text.fromFloat(json.getFloat(source, "latitude")));
     data = text.concat(data, ",\"longitude\":");
@@ -130,7 +179,7 @@ fun lastSeen(state: String, id: String): Int {
     const count: Int = json.arrayLength(state);
     while (index < count) {
         const previous: String = json.arrayObject(state, index);
-        if (json.getString(previous, "targetId") == id) {
+        if (json.getString(previous, "id") == id) {
             return json.getInt(previous, "lastSeenAt");
         }
         index = index + 1;
@@ -138,10 +187,53 @@ fun lastSeen(state: String, id: String): Int {
     return -1;
 }
 
-fun brokerObservation(observation: String, id: String): String {
-    let data: String = text.concat("{\"targetId\":", json.quote(id));
-    data = text.concat(data, ",\"observerId\":");
-    data = text.concat(data, json.quote(json.getString(observation, "observerId")));
+// cos of an angle in degrees by its Maclaurin series; .tc has no trigonometry.
+fun cosDeg(degrees: Float): Float {
+    const x: Float = degrees * 3.141592653589793 / 180.0;
+    let term: Float = 1.0;
+    let sum: Float = 1.0;
+    let n: Float = 0.0;
+    let i: Int = 0;
+    while (i < 20) {
+        term = -term * x * x / ((n + 1.0) * (n + 2.0));
+        n = n + 2.0;
+        sum = sum + term;
+        i = i + 1;
+    }
+    return sum;
+}
+
+// Whether two positions are at most 20 m apart, the radius within which Target Service
+// joins observations of one team (spec/target-aggregation.md), on a local plane.
+fun withinCluster(record: String, latitude: Float, longitude: Float): Bool {
+    const metersPerDegree: Float = 111194.92664455873;
+    const north: Float = (json.getFloat(record, "latitude") - latitude) * metersPerDegree;
+    const east: Float = (json.getFloat(record, "longitude") - longitude) * metersPerDegree * cosDeg(latitude);
+    return north * north + east * east <= 400.0;
+}
+
+// The newest lastSeenAt among the records of one team near a position, -1 without one.
+fun newestNear(state: String, team: String, latitude: Float, longitude: Float): Int {
+    let newest: Int = -1;
+    const count: Int = json.arrayLength(state);
+    let index: Int = 0;
+    while (index < count) {
+        const previous: String = json.arrayObject(state, index);
+        if (json.getString(previous, "team") == team) {
+            if (withinCluster(previous, latitude, longitude)) {
+                const seen: Int = json.getInt(previous, "lastSeenAt");
+                if (seen > newest) { newest = seen; }
+            }
+        }
+        index = index + 1;
+    }
+    return newest;
+}
+
+fun brokerObservation(observation: String): String {
+    let data: String = text.concat("{\"observerId\":", json.quote(json.getString(observation, "observerId")));
+    data = text.concat(data, ",\"team\":");
+    data = text.concat(data, json.quote(json.getString(observation, "team")));
     data = text.concat(data, ",\"latitude\":");
     data = text.concat(data, text.fromFloat(json.getFloat(observation, "latitude")));
     data = text.concat(data, ",\"longitude\":");
@@ -194,7 +286,28 @@ fun markerLabel(ui: String, px: Int, py: Int, probability: Float, age: Int, loca
     if (age > 9999) { glyph(ui, "plus", x + 72, y + 16); }
 }
 
-fun drawMarkers(state: String, local: Bool, ownTeam: Int, ui: String, now: Int) {
+// `teammate`, `opponent`, or `unknown` for an unknown team or without an own team.
+fun relation(team: String, ownTeam: String): String {
+    if (team == "unknown") { return "unknown"; }
+    if (ownTeam != "red") {
+        if (ownTeam != "blue") { return "unknown"; }
+    }
+    if (team == ownTeam) { return "teammate"; }
+    return "opponent";
+}
+
+// Teammates are green, opponents red; an unknown relation is gray with a question mark.
+fun drawTeamFill(ui: String, px: Int, py: Int, team: String, ownTeam: String, alpha: Int) {
+    const kind: String = relation(team, ownTeam);
+    if (kind == "teammate") { window.drawCircle(px, py, 10, 42, 148, 88, alpha); }
+    else if (kind == "opponent") { window.drawCircle(px, py, 10, 196, 72, 48, alpha); }
+    else {
+        window.drawCircle(px, py, 10, 128, 128, 128, alpha);
+        glyph(ui, "question", px - 6, py - 8);
+    }
+}
+
+fun drawMarkers(state: String, local: Bool, ownTeam: String, ui: String, now: Int) {
     const count: Int = json.arrayLength(state);
     let index: Int = 0;
     while (index < count) {
@@ -208,9 +321,7 @@ fun drawMarkers(state: String, local: Bool, ownTeam: Int, ui: String, now: Int) 
             const alpha: Int = roundedPixel(255.0 * (0.25 + 0.75 * probability), 256);
             if (local) { window.drawCircle(px, py, 13, 52, 124, 170, 255); }
             else { window.drawCircle(px, py, 13, 255, 255, 255, 255); }
-            const marker: Int = markerNumber(json.getString(target, "targetId"));
-            if (marker / 12 == ownTeam) { window.drawCircle(px, py, 10, 42, 148, 88, alpha); }
-            else { window.drawCircle(px, py, 10, 196, 72, 48, alpha); }
+            drawTeamFill(ui, px, py, json.getString(target, "team"), ownTeam, alpha);
             const seen: Int = json.getInt(target, "lastSeenAt");
             let age: Int = 0;
             if (now > seen) { age = (now - seen) / 1000; }
@@ -220,14 +331,14 @@ fun drawMarkers(state: String, local: Bool, ownTeam: Int, ui: String, now: Int) 
     }
 }
 
-fun redraw(image: String, ui: String, ownTeam: Int, localMarkers: String, networkMarkers: String, offline: Bool) {
+fun redraw(image: String, ui: String, ownTeam: String, localMarkers: String, networkMarkers: String, offline: Bool) {
     window.beginFrame(255, 255, 255, 255);
     window.drawImage(image, 0, 0, 960, 640);
     const now: Int = time.nowMs();
     drawMarkers(networkMarkers, false, ownTeam, ui, now);
     drawMarkers(localMarkers, true, ownTeam, ui, now);
     // Compact legend/status overlays; the geographic projection is unchanged.
-    window.drawImage(text.concat(ui, "/legend.png"), 660, 8, 288, 76);
+    window.drawImage(text.concat(ui, "/legend.png"), 660, 8, 288, 94);
     if (offline) {
         window.drawCircle(16, 16, 6, 250, 182, 38, 255);
         window.drawImage(text.concat(ui, "/stale.png"), 28, 4, 244, 40);
@@ -237,20 +348,47 @@ fun redraw(image: String, ui: String, ownTeam: Int, localMarkers: String, networ
     window.present();
 }
 
-fun clearLocal(state: String, id: String, lastSeenAt: Int): String {
+// A server Target of the same team, at least as new and within the merge radius,
+// supersedes the local evidence. A Target of another player elsewhere does not.
+fun clearLocal(state: String, target: String): String {
+    const team: String = json.getString(target, "team");
+    const lastSeenAt: Int = json.getInt(target, "lastSeenAt");
+    const latitude: Float = json.getFloat(target, "latitude");
+    const longitude: Float = json.getFloat(target, "longitude");
     let pending: String = "[";
     const count: Int = json.arrayLength(state);
     let index: Int = 0;
     while (index < count) {
         const observation: String = json.arrayObject(state, index);
-        if (json.getString(observation, "targetId") != id) {
+        if (json.getString(observation, "team") != team) {
             pending = appendObject(pending, observation);
         } else if (json.getInt(observation, "lastSeenAt") > lastSeenAt) {
+            pending = appendObject(pending, observation);
+        } else if (!withinCluster(observation, latitude, longitude)) {
             pending = appendObject(pending, observation);
         }
         index = index + 1;
     }
     return text.concat(pending, "]");
+}
+
+// Accept one valid Target into the server state. Target Service publishes probability 0 once
+// when a target becomes stale; its targetId is never used again, so the mark is removed.
+fun acceptTarget(targets: String, target: String): String {
+    const id: String = json.getString(target, "targetId");
+    if (json.getFloat(target, "probability") <= 0.0) { return removeMarker(targets, id); }
+    return putMarker(targets, id, markerRecord(target, id, "probability", "lastSeenAt"));
+}
+
+// Local evidence is kept per team: the newest own Observation of that team. When a newer
+// server Target of that team already covers its position, the team has no local mark.
+fun acceptLocal(local: String, targets: String, observation: String): String {
+    const team: String = json.getString(observation, "team");
+    const stamp: Int = json.getInt(observation, "timestamp");
+    if (stamp < lastSeen(local, team)) { return local; }
+    if (stamp < newestNear(targets, team, json.getFloat(observation, "latitude"),
+                           json.getFloat(observation, "longitude"))) { return removeMarker(local, team); }
+    return putMarker(local, team, markerRecord(observation, team, "confidence", "timestamp"));
 }
 
 fun connectBroker(address: String, port: Int): Bool {
@@ -426,6 +564,38 @@ fun drawViewport(view: String, assets: String, x: Int, y: Int) {
     drawOwnPoint(x, y);
 }
 
+// Tactical marks over the desktop view (#187). The view's bounds describe the visible area,
+// so zoom and pan move the marks with the background. The fill shows the team relative to
+// the selected own team; local evidence has a blue ring.
+fun drawViewMarks(state: String, local: Bool, view: String, assets: String, now: Int) {
+    if (state == "[]") { return; }
+    let ownTeam: String = "";
+    if (json.hasKey(view, "teamColor")) { ownTeam = json.getString(view, "teamColor"); }
+    const south: Float = json.getFloat(view, "latMin");
+    const north: Float = json.getFloat(view, "latMax");
+    const west: Float = json.getFloat(view, "lonMin");
+    const east: Float = json.getFloat(view, "lonMax");
+    const count: Int = json.arrayLength(state);
+    let index: Int = 0;
+    while (index < count) {
+        const target: String = json.arrayObject(state, index);
+        const px: Int = ownColumn(json.getFloat(target, "longitude"), west, east);
+        const py: Int = ownRow(json.getFloat(target, "latitude"), south, north);
+        if (onMap(px, py)) {
+            const probability: Float = json.getFloat(target, "probability");
+            const alpha: Int = roundedPixel(255.0 * (0.25 + 0.75 * probability), 256);
+            if (local) { window.drawCircle(px, py, 13, 52, 124, 170, 255); }
+            else { window.drawCircle(px, py, 13, 255, 255, 255, 255); }
+            drawTeamFill(assets, px, py, json.getString(target, "team"), ownTeam, alpha);
+            const seen: Int = json.getInt(target, "lastSeenAt");
+            let age: Int = 0;
+            if (now > seen) { age = (now - seen) / 1000; }
+            markerLabel(assets, px, py, probability, age, local);
+        }
+        index = index + 1;
+    }
+}
+
 // Keep the full 8-pixel position marker outside each control.
 fun mapLayout(x: Int, y: Int): String {
     if (inPixelRange(x, 4, 336)) {
@@ -457,7 +627,7 @@ fun navigationLeft(layout: String): Int {
 
 // The host sends an entire local view, including the active image and bounds.
 // Hit testing uses the same layout as the last presented frame.
-fun drawSettingsView(view: String, assets: String): String {
+fun drawSettingsView(view: String, assets: String, local: String, targets: String): String {
     if (json.hasKey(view, "settingsPanel")) {
         window.beginFrame(255, 255, 255, 255);
         window.drawImage(json.getString(view, "settingsPanel"), 0, 0, 960, 668);
@@ -507,6 +677,9 @@ fun drawSettingsView(view: String, assets: String): String {
         if (radius > 2147483647) { runtime.log("map-invalid-position-accuracy"); return "invalid"; }
     }
     drawViewport(view, assets, x, y);
+    const now: Int = time.nowMs();
+    drawViewMarks(targets, false, view, assets, now);
+    drawViewMarks(local, true, view, assets, now);
     if (json.hasKey(view, "outsideView")) {
         if (status == "fix") { label = "phone-fix"; }
         outside = false;
@@ -514,11 +687,6 @@ fun drawSettingsView(view: String, assets: String): String {
     drawPositionFooter(assets, label, radius);
     if (json.hasKey(view, "outsideView")) {
         window.drawImage(text.concat(assets, "/offscreen.png"), 442, 643, 175, 22);
-    }
-    if (json.hasKey(view, "headingDeg")) {
-        const heading: Int = json.getInt(view, "headingDeg");
-        window.drawImage(text.concat(assets, "/compass.png"), 628, 643, 132, 22);
-        number(assets, heading, 3, 695, 646);
     }
     if (outside) {
         window.drawImage(text.concat(assets, "/view-outside.png"), 460, 643, 292, 22);
@@ -577,11 +745,13 @@ fun mapAction(event: String, mode: String, layout: String): String {
 }
 
 // A diagnostic subscription checks the Broker independently of any app data.
-fun openProbe(view: String, topic: String): Bool {
+fun openProbe(view: String, topic: String, marks: Bool): Bool {
     if (broker.connect(json.getString(view, "brokerHost"), json.getInt(view, "brokerPort"), 150) != 0) {
         return false;
     }
-    return broker.subscribe(topic) == 0;
+    if (broker.subscribe(topic) != 0) { return false; }
+    if (!marks) { return true; }
+    return broker.subscribe("targets.updated") == 0;
 }
 
 fun probePayload(sequence: Int): String {
@@ -596,13 +766,20 @@ fun showSettingsWindow(config: String) {
         }
     }
     const assets: String = json.getString(config, "settingsAssets");
+    // With `tacticalMarks`, Map receives Analyzer Observations over IPC, shows them at once,
+    // publishes them on `observations` while the Broker link is open and shows `targets.updated`.
+    const marks: Bool = json.hasKey(config, "tacticalMarks");
+    let local: String = "[]";
+    let targets: String = "[]";
+    if (marks) { runtime.ipc_listen(); }
     window.create("Session map", 960, 668);
     if (window.enablePointerEvents() != 0) { runtime.log("map-pointer-unavailable"); window.close(); return; }
     const initial: String = json.getString(config, "initialView");
+    let shown: String = initial;
     let mode: String = cameraMode(initial);
     let panelOpen: Bool = json.hasKey(initial, "settingsPanel");
     if (panelOpen) { window.setTextInput(true); }
-    let layout: String = drawSettingsView(initial, assets);
+    let layout: String = drawSettingsView(initial, assets, local, targets);
     if (layout == "invalid") { window.close(); return; }
     window.show();
     runtime.log("map-background-ready");
@@ -613,6 +790,7 @@ fun showSettingsWindow(config: String) {
     let sequence: Int = 0;
     let checking: Bool = false;
     let reply: String = "";
+    let lastSecond: Int = time.nowMs() / 1000;
     while (true) {
         if (action == "") {
             const event: String = window.pollEvent(30);
@@ -646,8 +824,11 @@ fun showSettingsWindow(config: String) {
                 sequence = 0;
                 checking = false;
                 if (session != "") {
+                    // Target Service republishes every active target on its timer, so a new session
+                    // starts without server marks: a target whose stale update was missed does not stay.
+                    targets = "[]";
                     topic = text.concat("health.map.", session);
-                    checking = openProbe(view, topic);
+                    checking = openProbe(view, topic, marks);
                     if (!checking) { reply = text.concat("broker.lost ", session); }
                 }
             }
@@ -666,24 +847,71 @@ fun showSettingsWindow(config: String) {
                 window.setTextInput(nextPanel);
                 panelOpen = nextPanel;
             }
-            const nextLayout: String = drawSettingsView(view, assets);
+            const nextLayout: String = drawSettingsView(view, assets, local, targets);
             if (nextLayout != "invalid") {
                 mode = cameraMode(view);
                 layout = nextLayout;
+                shown = view;
             }
         }
-        if (checking) {
+        let dirty: Bool = false;
+        if (marks) {
+            if (runtime.ipc_poll(0) == 1) {
+                const observation: String = runtime.ipc_message();
+                const accepted: String = acceptLocal(local, targets, observation);
+                if (accepted != local) {
+                    local = accepted;
+                    // Present the local evidence BEFORE any Broker write (FR-8).
+                    if (!panelOpen) { drawSettingsView(shown, assets, local, targets); }
+                }
+                if (checking) {
+                    if (broker.publish("observations", brokerObservation(observation)) != 0) {
+                        checking = false;
+                        reply = text.concat("broker.lost ", session);
+                    }
+                }
+            }
+        }
+        // Drain the Broker messages that are already waiting (Target Service publishes a decay
+        // burst for every target) so a probe echo behind them is not delayed by a redraw each.
+        let receiving: Bool = checking;
+        while (receiving) {
             const result: Int = broker.receive(0);
             if (result < 0) {
                 checking = false;
+                receiving = false;
                 reply = text.concat("broker.lost ", session);
             } else if (result == 1) {
                 if (broker.topic() == topic) {
                     if (broker.payload() == probePayload(sequence)) {
                         reply = text.concat(text.concat("broker.ok ", session), text.concat(" ", text.fromInt(sequence)));
                     }
+                } else if (marks) {
+                    if (broker.topic() == "targets.updated") {
+                        const target: String = broker.payload();
+                        if (json.validateTarget(target) == 1) {
+                            const id: String = json.getString(target, "targetId");
+                            if (json.getInt(target, "lastSeenAt") >= lastSeen(targets, id)) {
+                                targets = acceptTarget(targets, target);
+                                local = clearLocal(local, target);
+                                dirty = true;
+                            }
+                        } else { runtime.log("map-invalid-target"); }
+                    }
                 }
+            } else {
+                receiving = false;
             }
+        }
+        // Refresh the age labels once a second; the server owns probability decay.
+        const second: Int = time.nowMs() / 1000;
+        if (second != lastSecond) {
+            if (local != "[]") { dirty = true; }
+            if (targets != "[]") { dirty = true; }
+        }
+        lastSecond = second;
+        if (dirty) {
+            if (!panelOpen) { drawSettingsView(shown, assets, local, targets); }
         }
         if (reply != "") {
             if (runtime.sendHostAction(reply) == 1) { reply = ""; }
@@ -766,9 +994,10 @@ fun main() {
         showBackground(image, json.getString(config, "teamColor"), config);
         return;
     }
-    const ownTeam: Int = json.getInt(config, "ownTeam");
-    if (ownTeam < 0) { runtime.log("map-invalid-team"); return; }
-    if (ownTeam > 5) { runtime.log("map-invalid-team"); return; }
+    const ownTeam: String = json.getString(config, "teamColor");
+    if (ownTeam != "red") {
+        if (ownTeam != "blue") { runtime.log("map-invalid-team"); return; }
+    }
     let online: Bool = connectBroker(json.getString(config, "brokerHost"),
                                     json.getInt(config, "brokerPort"));
     let local: String = "[]";
@@ -786,22 +1015,17 @@ fun main() {
         let updatedId: String = "";
         if (runtime.ipc_poll(25) == 1) {
             const observation: String = runtime.ipc_message();
-            const id: String = json.getString(observation, "targetId");
-            if (markerNumber(id) >= 0) {
-                const stamp: Int = json.getInt(observation, "timestamp");
-                if (stamp >= lastSeen(local, id)) {
-                    if (stamp >= lastSeen(targets, id)) {
-                        local = putMarker(local, id, markerRecord(observation, id, "confidence", "timestamp"));
-                        // Present the local evidence BEFORE any Broker write.
-                        redraw(image, ui, ownTeam, local, targets, !online);
-                    }
-                }
-                if (online) {
-                    if (broker.publish("observations", brokerObservation(observation, id)) != 0) {
-                        online = false;
-                        markOffline();
-                        dirty = true;
-                    }
+            const accepted: String = acceptLocal(local, targets, observation);
+            if (accepted != local) {
+                local = accepted;
+                // Present the local evidence BEFORE any Broker write.
+                redraw(image, ui, ownTeam, local, targets, !online);
+            }
+            if (online) {
+                if (broker.publish("observations", brokerObservation(observation)) != 0) {
+                    online = false;
+                    markOffline();
+                    dirty = true;
                 }
             }
         }
@@ -816,14 +1040,11 @@ fun main() {
                 if (broker.topic() == "targets.updated") {
                     if (json.validateTarget(target) == 1) {
                         const id: String = json.getString(target, "targetId");
-                        if (markerNumber(id) >= 0) {
-                            const stamp: Int = json.getInt(target, "lastSeenAt");
-                            if (stamp >= lastSeen(targets, id)) {
-                                targets = putMarker(targets, id, markerRecord(target, id, "probability", "lastSeenAt"));
-                                local = clearLocal(local, id, stamp);
-                                dirty = true;
-                                updatedId = id;
-                            }
+                        if (json.getInt(target, "lastSeenAt") >= lastSeen(targets, id)) {
+                            targets = acceptTarget(targets, target);
+                            local = clearLocal(local, target);
+                            dirty = true;
+                            updatedId = id;
                         }
                     } else { runtime.log("map-invalid-target"); }
                 }

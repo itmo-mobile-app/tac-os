@@ -184,4 +184,4 @@ grammar and each reply is a single JSON payload, not JSON Lines.
   results, large payloads, 64-bit INTEGER round trips, malformed header,
   connection loss and timeouts.
 
-This protocol does not change Broker, Analyzer-to-Map IPC, or Runtime-to-detector IPC.
+This protocol does not change Broker or Analyzer-to-Map IPC.

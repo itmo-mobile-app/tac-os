@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"strconv"
 )
 
 // Spec constants (spec/target-aggregation.md, "Initial constants").
@@ -23,17 +24,18 @@ const (
 
 // Observation mirrors the six fields of spec/data-model.md.
 type Observation struct {
-	TargetID   string  `json:"targetId"`
 	ObserverID string  `json:"observerId"`
+	Team       string  `json:"team"`
 	Latitude   float64 `json:"latitude"`
 	Longitude  float64 `json:"longitude"`
 	Confidence float64 `json:"confidence"`
 	Timestamp  int64   `json:"timestamp"`
 }
 
-// Target mirrors the five fields of spec/data-model.md.
+// Target mirrors the six fields of spec/data-model.md.
 type Target struct {
 	TargetID    string  `json:"targetId"`
+	Team        string  `json:"team"`
 	Latitude    float64 `json:"latitude"`
 	Longitude   float64 `json:"longitude"`
 	Probability float64 `json:"probability"`
@@ -51,6 +53,7 @@ type storedObservation struct {
 }
 
 type targetState struct {
+	team          string
 	observers     map[string]storedObservation
 	lastPublished *Target
 	staleEmitted  bool
@@ -69,7 +72,7 @@ func NewAggregator() *Aggregator {
 
 // Validate checks the six Observation fields per spec.
 func Validate(o Observation) error {
-	if o.TargetID == "" || o.ObserverID == "" {
+	if o.ObserverID == "" || !validTeam(o.Team) {
 		return ErrInvalidObservation
 	}
 	if !finite(o.Latitude) || o.Latitude < -90 || o.Latitude > 90 {
@@ -89,26 +92,85 @@ func Validate(o Observation) error {
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// ProcessObservation ingests one observation at server time nowMs.
-func (a *Aggregator) ProcessObservation(o Observation, nowMs int64) (*Target, error) {
+func validTeam(team string) bool { return team == "red" || team == "blue" || team == "unknown" }
+
+// normalize validates o and returns its normalized timestamp at server time nowMs.
+func normalize(o Observation, nowMs int64) (int64, error) {
 	if err := Validate(o); err != nil {
-		return nil, err
+		return 0, err
 	}
 	if o.Timestamp > nowMs+FutureToleranceMs {
-		return nil, ErrInvalidObservation
+		return 0, ErrInvalidObservation
 	}
 	normTs := o.Timestamp
 	if normTs > nowMs {
 		normTs = nowMs
 	}
 	if nowMs-normTs >= MaxAgeMs {
+		return 0, ErrInvalidObservation
+	}
+	return normTs, nil
+}
+
+// Assign returns the targetId for observation o at server time nowMs: the
+// active target of the same team whose current position, evaluated at the
+// observation's normalized time, is nearest and no farther than
+// ClusterRadiusM; otherwise a new unused id "observerId:timestamp" (with
+// ":2", ":3", ... on collision). It does not change state, so the caller can
+// drop a duplicate before ProcessObservation.
+func (a *Aggregator) Assign(o Observation, nowMs int64) (string, error) {
+	normTs, err := normalize(o, nowMs)
+	if err != nil {
+		return "", err
+	}
+	var best *Target
+	var bestDist float64
+	for id, st := range a.targets {
+		if st.team != o.Team {
+			continue
+		}
+		t := evaluate(id, st, nowMs, normTs)
+		if t == nil {
+			continue
+		}
+		d := haversineM(o.Latitude, o.Longitude, t.Latitude, t.Longitude)
+		if d > ClusterRadiusM {
+			continue
+		}
+		if best == nil || d < bestDist || (d == bestDist && (t.LastSeenAt > best.LastSeenAt ||
+			(t.LastSeenAt == best.LastSeenAt && t.TargetID < best.TargetID))) {
+			best, bestDist = t, d
+		}
+	}
+	if best != nil {
+		return best.TargetID, nil
+	}
+	base := o.ObserverID + ":" + strconv.FormatInt(o.Timestamp, 10)
+	id := base
+	for n := 2; a.targets[id] != nil; n++ {
+		id = base + ":" + strconv.Itoa(n)
+	}
+	return id, nil
+}
+
+// ProcessObservation ingests one observation, assigned to targetID by Assign,
+// at server time nowMs.
+func (a *Aggregator) ProcessObservation(targetID string, o Observation, nowMs int64) (*Target, error) {
+	normTs, err := normalize(o, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	if targetID == "" {
 		return nil, ErrInvalidObservation
 	}
 
-	st, ok := a.targets[o.TargetID]
+	st, ok := a.targets[targetID]
 	if !ok {
-		st = &targetState{observers: make(map[string]storedObservation)}
-		a.targets[o.TargetID] = st
+		st = &targetState{team: o.Team, observers: make(map[string]storedObservation)}
+		a.targets[targetID] = st
+	}
+	if st.team != o.Team {
+		return nil, errors.New("observation team differs from its target team")
 	}
 	if prev, exists := st.observers[o.ObserverID]; exists && normTs <= prev.normTs {
 		return nil, nil
@@ -123,7 +185,7 @@ func (a *Aggregator) ProcessObservation(o Observation, nowMs int64) (*Target, er
 	if o.Confidence > 0 {
 		st.staleEmitted = false
 	}
-	return a.computeTarget(o.TargetID, st, nowMs), nil
+	return a.computeTarget(targetID, st, nowMs), nil
 }
 
 // RecalculateAll recomputes every active target at nowMs.
@@ -166,9 +228,38 @@ func (a *Aggregator) computeTargetWithStale(id string, st *targetState, nowMs in
 		}
 	}
 
+	t := evaluate(id, st, nowMs, nowMs)
+	if t == nil {
+		if st.staleEmitted || st.lastPublished == nil {
+			return nil, false
+		}
+		stale := &Target{
+			TargetID:    id,
+			Team:        st.team,
+			Latitude:    st.lastPublished.Latitude,
+			Longitude:   st.lastPublished.Longitude,
+			Probability: 0.0,
+			LastSeenAt:  st.lastPublished.LastSeenAt,
+		}
+		st.lastPublished = stale
+		st.staleEmitted = true
+		return stale, true
+	}
+	st.lastPublished = t
+	st.staleEmitted = false
+	return t, false
+}
+
+// evaluate selects the winning group among st's positive-weight evidence that
+// is unexpired at nowMs, with weights at atMs <= nowMs. It returns nil when
+// there is no such evidence and does not change st.
+func evaluate(id string, st *targetState, nowMs, atMs int64) *Target {
 	var active []weighted
 	for _, rec := range st.observers {
-		age := nowMs - rec.normTs
+		if nowMs-rec.normTs >= MaxAgeMs {
+			continue
+		}
+		age := atMs - rec.normTs
 		if age < 0 {
 			age = 0
 		}
@@ -186,19 +277,7 @@ func (a *Aggregator) computeTargetWithStale(id string, st *targetState, nowMs in
 	}
 
 	if len(active) == 0 {
-		if st.staleEmitted || st.lastPublished == nil {
-			return nil, false
-		}
-		stale := &Target{
-			TargetID:    id,
-			Latitude:    st.lastPublished.Latitude,
-			Longitude:   st.lastPublished.Longitude,
-			Probability: 0.0,
-			LastSeenAt:  st.lastPublished.LastSeenAt,
-		}
-		st.lastPublished = stale
-		st.staleEmitted = true
-		return stale, true
+		return nil
 	}
 
 	sort.Slice(active, func(i, j int) bool {
@@ -239,7 +318,7 @@ func (a *Aggregator) computeTargetWithStale(id string, st *targetState, nowMs in
 	}
 
 	if len(bestGroup) == 0 {
-		return nil, false
+		return nil
 	}
 
 	var sw, slat, slon float64
@@ -258,16 +337,14 @@ func (a *Aggregator) computeTargetWithStale(id string, st *targetState, nowMs in
 		lon = slon / sw
 	}
 
-	t := &Target{
+	return &Target{
 		TargetID:    id,
+		Team:        st.team,
 		Latitude:    lat,
 		Longitude:   lon,
 		Probability: bestScore,
 		LastSeenAt:  lastSeen,
 	}
-	st.lastPublished = t
-	st.staleEmitted = false
-	return t, false
 }
 
 func better(score float64, maxTs int64, anchorID string, bestScore float64, bestMaxTs int64, bestAnchorID string) bool {

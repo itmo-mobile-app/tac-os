@@ -87,8 +87,9 @@ go run ./cmd/map-demo -broker 127.0.0.1:8080 -observations assets/observations.j
 
 The map starts with a background and no demo targets. `-observations` is optional: it reads a finite
 UTF-8 JSONL fixture, validates every record before starting, and publishes each Observation once.
-The payload contains exactly `targetId`, `observerId`, `latitude`, `longitude`, `confidence`,
-`timestamp`; the IPC `type` envelope is not accepted. This fixture input is not an Analyzer IPC server.
+The payload contains exactly `observerId`, `team`, `latitude`, `longitude`, `confidence`,
+`timestamp`; `team` must be `red`, `blue` or `unknown`. The IPC `type` envelope and the former
+`targetId` field are not accepted. This fixture input is not an Analyzer IPC server.
 
 To observe this publication manually, subscribe **before starting Map**, in another terminal:
 
@@ -99,14 +100,17 @@ printf 'SUB observations\n' | nc 127.0.0.1 8080
 With Map running, publish these fixed Target fixtures from another terminal:
 
 ```bash
-printf 'PUB targets.updated {"targetId":"17","latitude":59.9505,"longitude":30.3095,"probability":0.9,"lastSeenAt":1792255200000}\n' | nc -w 1 127.0.0.1 8080
-printf 'PUB targets.updated {"targetId":"17","latitude":59.9495,"longitude":30.3125,"probability":0.2,"lastSeenAt":1792255200001}\n' | nc -w 1 127.0.0.1 8080
+printf 'PUB targets.updated {"targetId":"phone-A:1792022400000","team":"red","latitude":59.9505,"longitude":30.3095,"probability":0.9,"lastSeenAt":1792255200000}\n' | nc -w 1 127.0.0.1 8080
+printf 'PUB targets.updated {"targetId":"phone-A:1792022400000","team":"red","latitude":59.9495,"longitude":30.3125,"probability":0.2,"lastSeenAt":1792255200001}\n' | nc -w 1 127.0.0.1 8080
 ```
 
 The same marker moves from (240,160) to (720,480) and becomes paler, in the same window.
 Map subscribes to `targets.updated` on the same TCP connection it uses for publication. Each update
 replaces that target's stored values by `targetId`, redraws the background and all current targets,
 and sends PRESENT. CREATE and SHOW occur only once. Invalid Target records are logged and ignored.
+A Target has exactly `targetId` (1–128 UTF-8 bytes, assigned by Target Service), `team`, `latitude`,
+`longitude`, `probability` and `lastSeenAt`. This prototype has no own-team setting, so `team` is
+validated but every marker uses the same color.
 Targets outside the map remain in state but are omitted from the drawing. Other targets are retained.
 Map displays the supplied probability; it does not aggregate observations, apply time decay or
 implement a target-removal policy. Broker messages are individual Target objects, not lists or envelopes.

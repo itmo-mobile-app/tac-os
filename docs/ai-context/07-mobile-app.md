@@ -40,36 +40,37 @@ The Analyzer is responsible for producing local target observations.
 
 Its responsibilities include:
 
-- calling `camera.detectMarkers()` through Runtime for ArUco marker ids, angles, and distances;
-- supporting the required AI-based visual recognition demonstration using the selected OpenRouter provider;
-- reading device position and orientation through Runtime;
-- applying the team classification requirement in FR-6 (the earlier implementation uses marker IDs);
-- deriving observation confidence; the policy is proposed in `spec/analyzer-observation.md` and not yet agreed;
-- calculating global coordinates from device position, heading, detection angle, and distance;
+- calling `vision.recognize()` through Runtime for the presence, image box and bracelet color of a
+  player in the latest frame of the USB phone camera, using the selected OpenRouter provider;
+- reading device position and camera heading through Runtime or from the desktop launcher;
+- applying the team classification requirement in FR-6: the bracelet color gives `red` or `blue`,
+  otherwise `unknown`;
+- deriving observation confidence by the policy in `spec/analyzer-observation.md`;
+- calculating global coordinates from device position, heading and the angle and distance derived
+  from the image box;
 - creating an `Observation`;
 - sending observations to Map over the separate application IPC.
 
-Camera capture and ArUco recognition are delegated to a private Go helper process behind the
-C++ Runtime Camera API. It is not a third application process and does not replace Analyzer.
-Its outputs are camera-relative; Analyzer calculates global coordinates and builds observations.
-The initial VM call is `camera.detectMarkers() -> String`, returning a JSON
-array of detections. The VM supports `Float`; a typed `Detection[]` interface
-still awaits a contract. The private helper wire protocol is
-specified in `spec/camera-detector-protocol.md` and is not accessible from
-`.tc` code. Runtime client tests use synthetic detector inputs.
+The ArUco marker detector and `camera.detectMarkers()` were removed in #187. Runtime passes the
+authorized still image to a separate helper executable (`openrouter-vision`). It is not a third
+application process and does not replace Analyzer. The vision result is a JSON String read with
+`vision.status`, `vision.bbox` and `vision.teamColor`; Analyzer calculates global coordinates and
+builds observations.
 
-### AI recognition requirement and existing marker detector
+### AI recognition requirement
 
 As of the October 2026 instructor update, the final demonstration must include real
 AI-based recognition of players/targets from camera imagery. OpenRouter is the
 selected provider under the NFR-1/C-8 exception recorded on 19 November 2026.
-The existing Go/OpenCV ArUco helper remains responsible for marker IDs, relative
-angles and distance; its `DETECT` IPC must not be repurposed to upload images.
+Since #187 the model's image box is the only source of the camera-relative angle and
+distance, and the bracelet color the only source of the team.
 AI inference must not be presented as providing stable player IDs, calibrated
 distances or geolocation unless those capabilities are separately validated.
 
 The December sprint defines the publication and failure requirements in FR-2.
-Live frame ownership and the proposed Runtime interface still require review.
+In the desktop session the launcher supplies the latest USB phone frame
+(`spec/map-rendering.md` → "Tactical marks in the desktop Map"). The proposed
+Runtime interface still requires review.
 See `docs/ai-context/02-open-questions.md` → "AI target recognition".
 
 The Analyzer should not contain shared target aggregation logic.
@@ -109,15 +110,13 @@ Broker integration and Runtime-to-WM contracts are unchanged.
 ### Analyzer coordinate calculation on .tc (#138)
 
 `app/analyzer/tc/observation.tc` implements the calculation of `spec/analyzer-observation.md` in the
-custom language: bearing, target latitude and longitude, the validation rules and the local
-confidence. `sin` and `cos` are written in `.tc` source. The program checks itself against the 16
-vectors of `spec/analyzer-observation-vectors.json`; the required CTest `analyzer_tc_observation_e2e`
-runs the real Compiler and VM.
+custom language: angle and distance from the image box, bearing, target latitude and longitude, the
+validation rules, the team and the local confidence. `sin`, `cos` and `atan` are written in `.tc`
+source. The program checks itself against the 14 vectors of `spec/analyzer-observation-vectors.json`;
+the required CTest `analyzer_tc_observation_e2e` runs the real Compiler and VM.
 
-The program does not yet send an `Observation`: that needs String assembly and Float formatting
-(proposal #127), and the detection and device-pose inputs need `camera.detectMarkers()` in the
-Compiler, JSON access and the Runtime location, orientation and time APIs (#132-#134). See
-`app/analyzer/tc/README.md`.
+With a launch configuration it runs the frame loop (device pose, vision result, `Observation`, IPC
+delivery) and sends the Observations to Map. See `app/analyzer/tc/README.md`.
 
 ### First .tc Map screen (#139)
 
@@ -189,17 +188,20 @@ The client calculates target coordinates using:
 - target direction relative to the device/camera;
 - estimated target distance.
 
+The direction and distance are estimated from the player's image box, the camera's field of view
+and an assumed player height (FR-3).
+
 The intended project scenario uses relatively short distances, so the coordinate calculation may remain intentionally simple.
 
-The exact calculation method is not fixed yet.
+The calculation is defined in `spec/analyzer-observation.md`.
 
 ## Target identification
 
-Targets are expected to have recognizable markers or identifiers.
+Players wear a bracelet in their team color. It gives the team, not the identity of a player, so
+the client does not identify targets.
 
-The initial design avoids complex target matching.
-
-If multiple clients detect the same target identifier, the central system treats the reports as observations of the same physical target.
+Target Service assigns each observation to the nearest active target of the same team within 20 m
+or starts a new target with a server-assigned `targetId` (FR-15, `spec/target-aggregation.md`).
 
 ## UI
 
@@ -278,13 +280,14 @@ These cases should remain simple unless the final project scenario requires more
 
 ## Tactical Map client (#143)
 
-`app/map/tc/map.tc` now extends the #172 configured event loop with explicit
-`ownTeam` (0..5), green own/red opponent centers independent of message origin,
-blue pending-local rings, separate confidence/probability labels and per-target
-age refreshed while idle/offline. A visible stale banner retains accepted state
-on Broker failure. Invalid Target payloads are validated before getters; older
-records cannot roll newer state backwards. Bounded canonical per-marker state
-and the #139 unconfigured regression entry remain.
+`app/map/tc/map.tc` now extends the #172 configured event loop with an explicit
+`teamColor` (`red` or `blue`), green own/red opponent centers independent of message origin
+(gray with `?` for the `unknown` team, #187), blue pending-local rings, separate
+confidence/probability labels and per-target age refreshed while idle/offline. A visible stale
+banner retains accepted state on Broker failure. Invalid Target payloads are validated before
+getters; older records cannot roll newer state backwards. Bounded canonical state (one pending
+local mark per team, cleared by a nearby Target of that team; one server mark per `targetId`,
+removed at probability 0) and the #139 unconfigured regression entry remain.
 
 This increment depends on PR #172 revision `a9888f26`, which supplies IPC polling,
 launch configuration and the initial two-client scenario; it does not duplicate

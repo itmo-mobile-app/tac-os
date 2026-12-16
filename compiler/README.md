@@ -103,7 +103,7 @@ built separately before an actual end-to-end test can succeed.
 
 ## Observation and Target data helpers (#132)
 
-The nine JSON/String Runtime calls and `camera.detectMarkers()` are registered
+The nine JSON/String Runtime calls are registered
 with static signatures, using existing `CALL_RUNTIME` and the Float v2 format.
 `runtime_data_helpers` and `data_tc_e2e` verify the Runtime and real compiler/VM
 pipeline. Invalid JSON currently produces a fatal RuntimeError; safe recovery
@@ -115,8 +115,8 @@ What the final Analyzer and Map sources have to work around. These are propertie
 language and its Runtime, not of the Go reference implementation in `app/map/*.go`:
 
 - **No structs, arrays or collections.** Domain records are separate scalar locals and
-  parameters; detector results and messages are JSON `String` values read and built with the
-  data helpers. A detector array has at most 72 objects; every helper input and output is at
+  parameters; vision results and messages are JSON `String` values read and built with the
+  data helpers. A JSON array has at most 72 objects; every helper input and output is at
   most 65,536 bytes.
 - **Flat JSON only.** The helpers accept objects of String and number fields, and arrays of
   such objects. Nested values, `true`/`false` and `null` are errors.

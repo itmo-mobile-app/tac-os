@@ -22,6 +22,8 @@ The default directory is ${XDG_DATA_HOME:-$HOME/.local/share}/tac-os/map.
 To check a Broker connection, open the gear, choose Network, and enter
 the server IPv4 address and TCP port (default 8080). Map starts offline
 until you opt in. Each profile remembers its network settings.
+Add --observer-id ID to run the Analyzer while the camera is live: it marks
+recognized players on this map and, when connected, on the shared map.
 See docs/testing/session-map.md for building the binaries and phone controls.
 HELP
 }

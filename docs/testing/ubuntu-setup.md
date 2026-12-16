@@ -5,7 +5,7 @@ as your normal user. Choose one command for each computer.
 
 | Computer | Command | Result |
 | --- | --- | --- |
-| Desktop client | `./tools/setup-ubuntu client` | Compiler, Map bytecode, VM with Runtime, SDL window manager |
+| Desktop client | `./tools/setup-ubuntu client` | Compiler, Map and Analyzer bytecode, VM with Runtime, SDL window manager |
 | Central server | `./tools/setup-ubuntu server` | Broker, DBMS and Target Service |
 | Single demo computer | `./tools/setup-ubuntu all` | Both sets of executables |
 

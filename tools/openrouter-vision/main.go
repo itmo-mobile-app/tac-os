@@ -30,14 +30,21 @@ camouflage. A person does NOT need a uniform, airsoft equipment, a
 weapon, or a visible marker to count. Detect ordinary recreational
 players and bystanders just as you would a person in tactical gear.
 Reply with ONLY one JSON object with exactly these keys:
-{"status":"present|absent|uncertain","bbox":null}
+{"status":"present|absent|uncertain","bbox":null,"teamColor":null}
 Use "present" for a visible person, "absent" if no person is visible,
 and "uncertain" if visibility makes that decision unreliable.
 For "present", bbox may be {"x":0.1,"y":0.2,"w":0.3,"h":0.4},
 normalized to [0,1] and enclosing ONE visible person, or null if
 not reliably localized. For "absent" and "uncertain", bbox MUST be null.
-Do not include commentary or Markdown. Do not guess an ArUco marker ID,
-a person's identity, distance, geographic position, or a confidence score.`
+For "present", teamColor is the color of a team bracelet or armband
+worn on the wrist or arm of that person: "red" or "blue". Use null
+when no such band is visible, when its color is not clearly red or
+clearly blue, or when you cannot tell whose band it is. Ignore red or
+blue clothing, equipment, signs and every object that is not a band
+worn on that person's wrist or arm. For "absent" and "uncertain",
+teamColor MUST be null.
+Do not include commentary or Markdown. Do not guess a person's identity,
+distance, geographic position, or a confidence score.`
 
 type box struct {
 	X float64 `json:"x"`
@@ -46,9 +53,11 @@ type box struct {
 	H float64 `json:"h"`
 }
 
+// TeamColor is the bracelet color of the confirmed person (FR-6), or null.
 type result struct {
-	Status string `json:"status"`
-	BBox   *box   `json:"bbox"`
+	Status    string  `json:"status"`
+	BBox      *box    `json:"bbox"`
+	TeamColor *string `json:"teamColor"`
 }
 
 type completionResponse struct {
@@ -87,6 +96,13 @@ func parseResult(raw string) (result, error) {
 	if !ok {
 		return result{}, errors.New("model result missing bbox")
 	}
+	if _, ok := required["teamColor"]; !ok {
+		return result{}, errors.New("model result missing teamColor")
+	}
+	// encoding/json matches field names case-insensitively, so "Status" would override "status".
+	if len(required) != 3 {
+		return result{}, errors.New("model result has extra keys")
+	}
 	if string(rawBox) != "null" {
 		var coords map[string]json.RawMessage
 		if err := json.Unmarshal(rawBox, &coords); err != nil {
@@ -96,6 +112,9 @@ func parseResult(raw string) (result, error) {
 			if value, ok := coords[k]; !ok || string(value) == "null" {
 				return result{}, errors.New("bbox missing numeric coordinate")
 			}
+		}
+		if len(coords) != 4 {
+			return result{}, errors.New("bbox has extra keys")
 		}
 	}
 	var v result
@@ -109,8 +128,14 @@ func parseResult(raw string) (result, error) {
 		if v.BBox != nil {
 			return result{}, errors.New("bbox must be null without visible player")
 		}
+		if v.TeamColor != nil {
+			return result{}, errors.New("teamColor must be null without visible player")
+		}
 	default:
 		return result{}, errors.New("unknown model recognition status")
+	}
+	if v.TeamColor != nil && *v.TeamColor != "red" && *v.TeamColor != "blue" {
+		return result{}, errors.New("unknown team color")
 	}
 	if v.BBox != nil {
 		b := v.BBox

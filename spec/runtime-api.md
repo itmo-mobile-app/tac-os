@@ -1,6 +1,6 @@
 # Runtime API specification
 
-Status: the minimal #127 data-helper and #128 VM-facing Runtime contracts were approved by the project coordinator on 19 November 2026 (issues #127/#128). The bounded IPC calls are implemented for the two-client system test (#149).
+Status: the minimal #127 data-helper and #128 VM-facing Runtime contracts were approved by the project coordinator on 19 November 2026 (issues #127/#128). The bounded IPC calls are implemented for the two-client system test (#149). The still-image vision API (#141, #187) and `time.sleep` were approved on 16 December 2026.
 
 This document defines the VM-facing Runtime boundary. IPC and Broker wire protocols are documented separately in `spec/ipc.md` and `spec/broker-protocol.md`.
 
@@ -73,74 +73,12 @@ the same payload and return values. On backpressure it waits for socket
 writability for up to `timeoutMs` milliseconds (0–1000) and retries the
 atomic write. A timeout returns `0` and the caller retains the complete action.
 
-## Camera API contract
+## Camera API
 
-The initial VM-facing call is:
-
-```text
-camera.detectMarkers() -> String
-```
-
-The call takes zero arguments and returns exactly one `String` value, consistent
-with the existing VM/Runtime call ABI. On success, that String is a compact
-JSON array of detections: `id` (Int, ArUco ID 0..71), `relativeAngle`
-(finite number in degrees; right positive), and `distance` (finite number
-in meters, greater than 0). Example:
-
-```json
-[{"id":17,"relativeAngle":12.5,"distance":3.2}]
-```
-
-No recognized marker is the successful return value `"[]"`. Camera failure,
-timeout, malformed helper response or terminated helper is a Runtime error,
-not `"[]"` and not a JSON error object returned to application code.
-
-This is a **temporary String ABI**, not the eventual typed detection API.
-Current `.tc` and VM have no `Float` or collection representation and the
-Compiler cannot yet call every zero-argument Runtime function in an expression.
-The final `Detection[]` interface, geographic calculations in `.tc`, and
-VM-level recoverable error handling require later language/VM work. Sprint 2
-may verify the C++ Runtime directly with synthetic detector responses;
-no `.tc` JSON parser is introduced by this decision.
-
-The Runtime implementation is a client of the private Go/OpenCV detector over
-a Unix-domain stream socket; Runtime starts and reuses the helper process.
-The complete private wire format (`DETECT`, JSONL framing, success/error
-envelopes, socket path, timeouts and lifecycle) is defined in
-`spec/camera-detector-protocol.md`. Application code cannot open this socket
-directly. Analyzer will eventually combine detector results with device
-position and orientation to create `Observation` records sent to Map via
-the **separate** `spec/ipc.md` contract.
-
-`camera.detectMarkers` is registered in the C++ Runtime with arity zero.
-Successful calls return `ValueKind::String`; all camera, helper, protocol and
-transport failures throw `tacos::runtime::RuntimeError`. A valid helper error
-(`CAMERA_UNAVAILABLE`, `DETECTION_FAILED` or `BAD_REQUEST`) preserves the
-connection for a later call. A transport/protocol failure stops the owned helper
-and makes later camera calls on that Runtime fail without an automatic restart.
-
-The existing three-argument C++ Runtime constructor remains available. An
-additional overload accepts `CameraOptions` as its fourth argument:
-
-```cpp
-CameraOptions camera;
-camera.helper_path = "/path/to/marker-detect"; // default: marker-detect on PATH
-camera.fake_mode = "two"; // default: empty, meaning the real camera
-Runtime runtime(output, "/tmp/tacos-wm.sock", "/tmp/tac-os-analyzer-map.sock", camera);
-```
-
-The executable is launched directly, without a shell, with `-socket` and,
-when configured, `-fake`. Host options are not `.tc` arguments and do not change
-the VM value layout. They are validated on the first camera call; supported
-fake modes are `two`, `empty`, `camera-unavailable` and `detection-failed`.
-The helper executable must implement `spec/camera-detector-protocol.md`.
-
-One Runtime must not be called concurrently from two threads. Each camera
-client owns only its child and connection. Simultaneous camera owners inside
-one process are unsupported because the default socket pathname contains the
-Analyzer PID. No new `.tc` types, JSON parser or language support are added.
-Direct C++ contract tests and shared Go fixtures are documented in
-`docs/testing/camera-runtime.md`.
+The ArUco marker detector and its `camera.detectMarkers()` call were removed in #187:
+Analyzer gets the person's position in the frame from the vision result below. The
+only camera call left is the local preview. The host passes its source in
+`CameraOptions::preview_source`, the fourth argument of the C++ Runtime constructor.
 
 ### Local USB preview (#182)
 
@@ -165,11 +103,13 @@ available to the next `window.pollEvent`. The application calls `window.close`
 after the preview. The
 [USB webcam runbook](../docs/testing/linux-guest-webcam.md) gives the build and run commands.
 
-## Still-image vision API (#141, proposed for owner review)
+## Still-image vision API (#141, approved)
 
 ```text
 vision.recognize() -> String
 vision.status(result: String) -> String
+vision.teamColor(result: String) -> String
+vision.bbox(result: String) -> String
 ```
 
 Each `vision.recognize()` call consumes the still image selected and authorized by the Linux host and
@@ -182,23 +122,33 @@ The host can select a trusted `TACOS_VISION_HELPER` executable. The default is
 environment and makes one request with a 15-second deadline to the model
 `nvidia/nemotron-3.5-super-vl:free`.
 
-The result is the validated JSON from the #129 PoC, for example
-`{"status":"present","bbox":null}`. `status` is `present`, `absent` or
+The result is the validated JSON from the #129 PoC with the team band color, for example
+`{"status":"present","bbox":null,"teamColor":"red"}`. `status` is `present`, `absent` or
 `uncertain`. For `present`, `bbox` may specify `x`, `y`, `w`, `h` in normalized
 image coordinates with positive area and within the image bounds. The `bbox`
-field is required and is `null` for `absent` and `uncertain`.
+field is required and is `null` for `absent` and `uncertain`. The `teamColor`
+field is required. For `present` it is `"red"` or `"blue"` when the model sees a
+bracelet or armband of that team color on the wrist or arm of the person, and
+`null` when no band is visible or its color or owner is unclear. Clothing and
+other objects of those colors are ignored. It is `null` for `absent` and
+`uncertain`. A result without `teamColor`, with another value, or with any
+other key is invalid and makes `vision.recognize()` return the empty String.
 
 The empty String indicates unavailable vision. This covers missing opt-in,
 image, credentials or executable, provider and network errors, timeout,
 invalid output, and a missing completion. `vision.status(result)` extracts the
 status from the vision JSON and returns an empty String for empty or invalid input.
-It performs no I/O. Runtime discards helper diagnostics and exposes only
-validated result fields. Each recognition invocation may be
+`vision.teamColor(result)` returns `red`, `blue`, or the empty String for an
+unknown color and for empty or invalid input. `vision.bbox(result)` returns the box
+as a flat JSON object with the keys `x`, `y`, `w`, `h`, readable with
+`json.getFloat`, or the empty String when the box is `null` and for empty or invalid
+input. The accessors perform no I/O and throw `RuntimeError` for a non-String argument. Runtime discards helper
+diagnostics and exposes only validated result fields. Each recognition invocation may be
 retried explicitly by the caller, subject to the provider's cost and rate limits.
 
-The result describes image contents. Analyzer obtains marker IDs and geometry
-through `camera.detectMarkers()` and builds Observations via the existing IPC
-API. The still-image call provides no synchronization with the marker camera.
+The result describes image contents. Analyzer derives the angle and distance of
+the person from the box and the team from `teamColor`, then builds Observations via
+the existing IPC API (see `analyzer-observation.md`).
 See [the verification instructions](../docs/vision/openrouter-integration.md#runtime-verification-141).
 
 ## IPC API: Analyzer to Map
@@ -292,6 +242,7 @@ The wire schema is defined in spec/ipc.md.
 | `orientation.read(timeoutMs: Int) -> Int` | Acquire one heading snapshot and return a status |
 | `orientation.heading() -> Float` | Azimuth in degrees clockwise from true north along the camera's forward axis. Valid range is [0, 360) |
 | `time.nowMs() -> Int` | UTC wall-clock time measured in Unix milliseconds as a signed 64-bit integer |
+| `time.sleep(ms: Int) -> Int` | Block the calling program for `ms` milliseconds, `0..60000`, and return 0. Another value raises `RuntimeError` (#187) |
 
 Azimuths 0, 90, 180 and 270 indicate north, east, south and west. The source is responsible for
 magnetic declination and camera-axis alignment. A value of 360 degrees is outside the accepted range.
@@ -540,11 +491,11 @@ Selection rationale and source examples are in
 
 | Approved signature | Result and concrete use |
 | --- | --- |
-| `json.arrayLength(source: String) -> Int` | Number of detector objects; `[]` gives 0 |
-| `json.arrayObject(source: String, index: Int) -> String` | One flat detection object, zero-based index |
-| `json.getInt(source: String, key: String) -> Int` | Exact i64 `id`, `timestamp` or `lastSeenAt` |
-| `json.getFloat(source: String, key: String) -> Float` | Finite binary64 angle/distance, coordinates or confidence/probability |
-| `json.getString(source: String, key: String) -> String` | Decoded `targetId` or `observerId` |
+| `json.arrayLength(source: String) -> Int` | Number of array objects; `[]` gives 0 |
+| `json.arrayObject(source: String, index: Int) -> String` | One flat object, zero-based index |
+| `json.getInt(source: String, key: String) -> Int` | Exact i64 `timestamp` or `lastSeenAt` |
+| `json.getFloat(source: String, key: String) -> Float` | Finite binary64 box coordinates, geographic coordinates or confidence/probability |
+| `json.getString(source: String, key: String) -> String` | Decoded `targetId`, `team` or `observerId` |
 | `json.quote(value: String) -> String` | One JSON string token, including quotes and required escaping |
 | `text.concat(left: String, right: String) -> String` | Concatenated text for an application-built JSON object |
 | `text.fromInt(value: Int) -> String` | Base-10 i64 token without quotes, grouping or leading `+` |
@@ -571,13 +522,14 @@ existing getters and formatters are unchanged.
 
 `ipc` is `1` for exactly seven fields (`type: "OBSERVATION"` plus the six
 Observation fields from `spec/ipc.md`), or `0` for exactly the six Broker
-Observation fields. Target requires exactly the five fields in
+Observation fields. Target requires exactly the six fields in
 `spec/data-model.md`. Fields may appear in any order. Duplicate, missing
 or extra keys, unknown `type`, unsupported/nested JSON values, bad UTF-8,
-nonempty-ID violations, incorrect numeric types and out-of-range latitude
+identifier violations, incorrect numeric types and out-of-range latitude
 (-90..90), longitude (-180..180), confidence/probability (0..1), or a
-timestamp/lastSeenAt outside signed i64 are invalid. Observation `targetId`
-must contain only decimal digits; Target requires a nonempty `targetId`.
+timestamp/lastSeenAt outside signed i64 are invalid. `team` must be exactly
+`red`, `blue` or `unknown`. `observerId` has 1–64 and `targetId` 1–128 UTF-8
+bytes (`spec/data-model.md`).
 
 Both functions parse at most 65,536 UTF-8 bytes and return `0` for
 malformed, unsupported or oversized *external content*, without logging
@@ -639,7 +591,7 @@ validated Analyzer frames through the bounded IPC calls above.
   responsible for the one transport newline. Application JSON assembly selects
   exactly six domain fields or those same six plus IPC `type: "OBSERVATION"`.
 - Approved per-call bounds: 65,536 UTF-8 bytes per input/output String, excluding any
-  transport newline, and at most 72 array elements (the detector marker range).
+  transport newline, and at most 72 array elements.
   Bounds are checked before allocation/concatenation; an escape-expanded
   `quote` result may exceed the bound even when its input fits.
   This does not enlarge any downstream transport's existing limit.
@@ -671,8 +623,7 @@ not a guarantee of bounded total live memory for a long-running Map.
 
 See [`data-contract-review.md`](../docs/data-contract-review.md) for the
 project approval decision and acceptance vectors. #128 owns device/time, networking and WM calls;
-this section adds no signatures for those services and changes neither the
-Camera String result nor the private detector protocol.
+this section adds no signatures for those services.
 
 Not decided here; see `docs/ai-context/02-open-questions.md` → "Runtime":
 

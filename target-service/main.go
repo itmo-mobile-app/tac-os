@@ -68,8 +68,8 @@ func sqlReal(x float64) string {
 	}
 	return v
 }
-func (s *service) saveObservation(ctx context.Context, o aggregation.Observation, normalized int64) error {
-	stmt := fmt.Sprintf("INSERT INTO observations (target_id, observer_id, latitude, longitude, confidence, timestamp, normalized_timestamp) VALUES (%s, %s, %s, %s, %s, %d, %d);", dbclient.SQLString(o.TargetID), dbclient.SQLString(o.ObserverID), sqlReal(o.Latitude), sqlReal(o.Longitude), sqlReal(o.Confidence), o.Timestamp, normalized)
+func (s *service) saveObservation(ctx context.Context, targetID string, o aggregation.Observation, normalized int64) error {
+	stmt := fmt.Sprintf("INSERT INTO observations (target_id, observer_id, team, latitude, longitude, confidence, timestamp, normalized_timestamp) VALUES (%s, %s, %s, %s, %s, %s, %d, %d);", dbclient.SQLString(targetID), dbclient.SQLString(o.ObserverID), dbclient.SQLString(o.Team), sqlReal(o.Latitude), sqlReal(o.Longitude), sqlReal(o.Confidence), o.Timestamp, normalized)
 	_, err := s.exec(ctx, stmt)
 	return err
 }
@@ -93,7 +93,7 @@ func (s *service) persistTarget(ctx context.Context, t aggregation.Target) error
 	values := fmt.Sprintf("%s, %s, %s, %d", sqlReal(t.Latitude), sqlReal(t.Longitude), sqlReal(t.Probability), t.LastSeenAt)
 	var stmt string
 	if len(r.Rows) == 0 {
-		stmt = fmt.Sprintf("INSERT INTO targets (target_id, latitude, longitude, probability, last_seen_at) VALUES (%s, %s);", key, values)
+		stmt = fmt.Sprintf("INSERT INTO targets (target_id, team, latitude, longitude, probability, last_seen_at) VALUES (%s, %s, %s);", key, dbclient.SQLString(t.Team), values)
 	} else {
 		stmt = fmt.Sprintf("UPDATE targets SET latitude = %s, longitude = %s, probability = %s, last_seen_at = %d WHERE target_id = %s;", sqlReal(t.Latitude), sqlReal(t.Longitude), sqlReal(t.Probability), t.LastSeenAt, key)
 	}
@@ -101,7 +101,7 @@ func (s *service) persistTarget(ctx context.Context, t aggregation.Target) error
 	return err
 }
 func asAggregation(o validation.Observation) aggregation.Observation {
-	return aggregation.Observation{TargetID: o.TargetID, ObserverID: o.ObserverID, Latitude: o.Latitude, Longitude: o.Longitude, Confidence: o.Confidence, Timestamp: o.Timestamp}
+	return aggregation.Observation{ObserverID: o.ObserverID, Team: o.Team, Latitude: o.Latitude, Longitude: o.Longitude, Confidence: o.Confidence, Timestamp: o.Timestamp}
 }
 func (s *service) observation(ctx context.Context, payload string) (bool, error) {
 	v, err := validation.ParseObservation([]byte(payload))
@@ -117,21 +117,25 @@ func (s *service) observation(ctx context.Context, payload string) (bool, error)
 	if norm > now {
 		norm = now
 	}
-	if previous, exists := s.seen[o.TargetID][o.ObserverID]; exists && (o.Timestamp <= previous.raw || norm <= previous.normalized) {
+	targetID, err := s.agg.Assign(o, now)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", errBadObservation, err)
+	}
+	if previous, exists := s.seen[targetID][o.ObserverID]; exists && (o.Timestamp <= previous.raw || norm <= previous.normalized) {
 		return false, nil
 	}
-	t, err := s.agg.ProcessObservation(o, now)
+	t, err := s.agg.ProcessObservation(targetID, o, now)
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", errBadObservation, err)
 	}
 	// A failed statement is fatal: no publish or automatic retries after unknown outcome.
-	if err := s.saveObservation(ctx, o, norm); err != nil {
+	if err := s.saveObservation(ctx, targetID, o, norm); err != nil {
 		return false, err
 	}
-	if s.seen[o.TargetID] == nil {
-		s.seen[o.TargetID] = make(map[string]acceptedStamp)
+	if s.seen[targetID] == nil {
+		s.seen[targetID] = make(map[string]acceptedStamp)
 	}
-	s.seen[o.TargetID][o.ObserverID] = acceptedStamp{raw: o.Timestamp, normalized: norm}
+	s.seen[targetID][o.ObserverID] = acceptedStamp{raw: o.Timestamp, normalized: norm}
 	if t != nil {
 		if err := s.persistTarget(ctx, *t); err != nil {
 			return false, err

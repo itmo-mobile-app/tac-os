@@ -14,8 +14,8 @@ SOCKET_PATH = Path("/tmp/tac-os-analyzer-map.sock")
 
 EXPECTED = {
     "type": "OBSERVATION",
-    "targetId": "17",
     "observerId": "device-1",
+    "team": "red",
     "latitude": 59.9505,
     "longitude": 30.311,
     "confidence": 0.85,
@@ -343,12 +343,36 @@ def main():
                 "IPC invalid longitude",
             ),
             (
-                "empty_target_id",
+                "unknown_team_value",
                 json.dumps({
                     **EXPECTED,
-                    "targetId": ""
+                    "team": "green"
                 }),
-                "IPC invalid targetId",
+                "IPC invalid team",
+            ),
+            (
+                "null_team",
+                json.dumps({
+                    **EXPECTED,
+                    "team": None
+                }),
+                "IPC invalid team",
+            ),
+            (
+                "long_observer",
+                json.dumps({
+                    **EXPECTED,
+                    "observerId": "o" * 65
+                }),
+                "IPC invalid observerId",
+            ),
+            (
+                "extra_target_id",
+                json.dumps({
+                    **EXPECTED,
+                    "targetId": "17"
+                }),
+                "IPC invalid Observation fields",
             ),
             (
                 "missing_observer",

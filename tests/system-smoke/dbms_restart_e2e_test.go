@@ -66,14 +66,15 @@ func TestDBMSRestartE2E(t *testing.T) {
 			stamp := time.Now().UnixMilli()
 			// Only Observation is published. The test never writes domain tables.
 			// Repeated identical Observation covers a Broker subscription race, not SQL retries.
-			v, at := f.awaitTarget("17", func() { f.publish(observation("17", "restart-observer", 0.8, stamp)) })
+			id := targetID("restart-observer", stamp)
+			v, at := f.awaitTarget(id, func() { f.publish(observation("restart-observer", "red", 0.8, stamp)) })
 			checkTarget(t, v, at, stamp, 0.8)
 			if err := target.stop(); err != nil {
 				t.Fatal(err)
 			}
 			queries := []string{
-				"SELECT target_id, latitude, longitude, probability, last_seen_at FROM targets;",
-				"SELECT target_id, observer_id, latitude, longitude, confidence, timestamp FROM observations;",
+				"SELECT target_id, team, latitude, longitude, probability, last_seen_at FROM targets;",
+				"SELECT target_id, observer_id, team, latitude, longitude, confidence, timestamp FROM observations;",
 			}
 			before := make([]sqlReply, len(queries))
 			for i, q := range queries {
@@ -83,7 +84,7 @@ func TestDBMSRestartE2E(t *testing.T) {
 				}
 			}
 			var saved wireTarget
-			for i, dest := range []any{&saved.TargetID, &saved.Latitude, &saved.Longitude, &saved.Probability, &saved.LastSeenAt} {
+			for i, dest := range []any{&saved.TargetID, &saved.Team, &saved.Latitude, &saved.Longitude, &saved.Probability, &saved.LastSeenAt} {
 				if err := json.Unmarshal(before[0].Rows[0][i], dest); err != nil {
 					t.Fatal(err)
 				}
@@ -91,8 +92,8 @@ func TestDBMSRestartE2E(t *testing.T) {
 			if saved != v {
 				t.Fatalf("stored Target differs from published Target: %+v vs %+v", saved, v)
 			}
-			assertTypes147(t, before[0], []string{"TEXT", "REAL", "REAL", "REAL", "INTEGER"})
-			assertTypes147(t, before[1], []string{"TEXT", "TEXT", "REAL", "REAL", "REAL", "INTEGER"})
+			assertTypes147(t, before[0], []string{"TEXT", "TEXT", "REAL", "REAL", "REAL", "INTEGER"})
+			assertTypes147(t, before[1], []string{"TEXT", "TEXT", "TEXT", "REAL", "REAL", "REAL", "INTEGER"})
 			// Full int64 limits use an independent non-domain probe: future domain timestamps are invalid.
 			mustSQL147(t, f.db, "CREATE TABLE bounds (n INTEGER, r REAL);")
 			mustSQL147(t, f.db, "INSERT INTO bounds (n,r) VALUES (9223372036854775807, 0.125);")
@@ -106,7 +107,7 @@ func TestDBMSRestartE2E(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, q := range []string{"UPDATE targets SET latitude = 1.0, probability = 'bad' WHERE target_id = '17';", "INSERT INTO bounds (n,r) VALUES (1, 'bad');", "SELECT * FROM targets; SELECT * FROM targets;", "DELETE FROM targets;"} {
+			for _, q := range []string{"UPDATE targets SET latitude = 1.0, probability = 'bad' WHERE target_id = '" + id + "';", "INSERT INTO bounds (n,r) VALUES (1, 'bad');", "SELECT * FROM targets; SELECT * FROM targets;", "DELETE FROM targets;"} {
 				r, err := queryDBMS(f.db, q)
 				if err != nil || r.OK || r.Error.Code != "SQL_ERROR" {
 					t.Fatalf("invalid SQL %q: %+v %v", q, r, err)

@@ -11,11 +11,12 @@ import signal
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 
 from broker_link import BrokerLink
 from phone_position import live_phone_positions, open_phone_page
-from phone_camera import PhoneCamera
+from phone_camera import USB_SINK, PhoneCamera
 from team_profile import save_team
 from map_viewport import Viewport
 
@@ -184,9 +185,85 @@ class LocalBackground:
         self.view, self.file = view, saved["file"]
 
 
+def require_phone_camera(source):
+    """The Analyzer pairs the preview image with the phone's heading, so only the USB phone fits."""
+    if source and str(Path(source).resolve()) != USB_SINK:
+        raise ValueError("the Analyzer needs the USB phone camera; the phone heading describes only that camera")
+
+
+class AnalyzerProcess:
+    """Run the Analyzer (.tc) while the camera preview is live and forward the latest phone pose."""
+
+    def __init__(self, vm, program, directory, observer, camera_source):
+        require_phone_camera(camera_source)
+        self.vm, self.program, self.directory = vm, program, Path(directory)
+        self.observer = observer
+        self.proc = None
+        self.host = None
+        self.pose = None
+        self.stopped = False
+
+    def start(self, image):
+        app = {"observerId": self.observer, "cycles": 0, "poseSource": "host"}
+        launch = {"ipcSocket": str(self.directory / "ipc.sock"), "app": app}
+        config = self.directory / "analyzer.json"
+        with os.fdopen(os.open(config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as target:
+            json.dump(launch, target, separators=(",", ":"))
+        # Uploads still need the user's own TACOS_VISION_ALLOW_UPLOAD=1.
+        env = {**os.environ, "TACOS_VISION_IMAGE": str(image)}
+        self.host, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.host.setblocking(False)
+        # Its own process group, so closing also stops the VM's vision helper.
+        with child:
+            self.proc = subprocess.Popen([self.vm, self.program, "--config", str(config)], stdin=child, env=env,
+                                         start_new_session=True)
+
+    def sync(self, live, image, pose):
+        """Run only while the camera is live, report an unexpected exit once, forward pose changes."""
+        if self.proc is not None and self.proc.poll() is not None:
+            print(f"Map: Analyzer stopped with status {self.proc.returncode}", file=sys.stderr)
+            self.close()
+            self.stopped = True
+        if not live:
+            self.close()
+            self.stopped = False
+        elif self.proc is None and not self.stopped:
+            try:
+                self.start(image)
+            except (OSError, ValueError) as error:
+                print(f"Map: cannot start the Analyzer: {error}", file=sys.stderr)
+                self.close()
+                self.stopped = True
+        if self.proc is not None and pose != self.pose:
+            try:
+                self.host.send(json.dumps(pose, allow_nan=False, separators=(",", ":")).encode())
+            except (BlockingIOError, BrokenPipeError, ConnectionResetError):
+                return  # Retry on the next tick; an exit is reported then.
+            self.pose = pose
+
+    def close(self):
+        if self.proc is not None:
+            # tacvm does not forward SIGTERM to its helper; signal the whole group.
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait()
+            self.proc = None
+        if self.host is not None:
+            self.host.close()
+            self.host = None
+        self.pose = None
+
+
 class DesktopSession:
-    def __init__(self, background, position, camera_source=None, *, team=None):
+    def __init__(self, background, position, camera_source=None, *, team=None, analyzer=None):
         self.background = background
+        self.analyzer = analyzer
         self.team = team
         self.viewport = Viewport()
         self.broker = BrokerLink(background.directory)
@@ -296,7 +373,9 @@ class DesktopSession:
             view["cameraFrame"] = str(self.camera_image)
         if self.panel is not None:
             view = {**view, "settingsPanel": str(self.panel_image)}
-        self.pending = encoded_view(view, self.position)
+        # The phone heading only steers the Analyzer; Map shows no compass.
+        position = {key: value for key, value in self.position.items() if key != "headingDeg"}
+        self.pending = encoded_view(view, position)
 
     def handle(self, message):
         self.error = ""
@@ -383,12 +462,18 @@ class DesktopSession:
                     if self.camera_updates:
                         self.camera_status = self.camera_updates.pop()
                         self.update_map()
+                    if self.analyzer is not None:
+                        live = self.camera_status == "live"
+                        self.analyzer.sync(live, self.camera_image, self.position)
                     if self.phone_updates and self.phone is not None:
-                        previous = self.position["status"]
+                        previous = self.position
                         self.position = self.phone_updates.pop()
                         if self.panel is None:
-                            self.update_map()
-                        elif self.position["status"] != previous:
+                            # Only the Analyzer uses the heading: a heading change leaves the Map view as it is.
+                            if ({**previous, "headingDeg": None} !=
+                                    {**self.position, "headingDeg": None}):
+                                self.update_map()
+                        elif self.position["status"] != previous["status"]:
                             self.notify_phone()
                     update = self.pending or (self.panel is not None and self.panel.dirty)
                     readable, _, _ = select.select([host], [host] if update else [], [], 0.075)
@@ -430,17 +515,21 @@ class DesktopSession:
                     except subprocess.TimeoutExpired:
                         vm.kill()
                 self.panel = None
+                if self.analyzer is not None:
+                    self.analyzer.close()
                 self.stop_camera()
                 self.disconnect_phone()
 
 
-def run_desktop_map(command, config_fd, background, position, auto_connect, camera_source=None, *, team):
+def run_desktop_map(command, config_fd, background, position, auto_connect, camera_source=None, *, team,
+                    analyzer=None):
     def terminate(signum, frame):
         raise SystemExit(128 + signum)
 
     previous = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        return DesktopSession(background, position, camera_source, team=team).run(command, config_fd, auto_connect)
+        session = DesktopSession(background, position, camera_source, team=team, analyzer=analyzer)
+        return session.run(command, config_fd, auto_connect)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
