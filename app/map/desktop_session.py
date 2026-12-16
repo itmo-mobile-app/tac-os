@@ -261,8 +261,14 @@ class AnalyzerProcess:
 
 
 class DesktopSession:
-    def __init__(self, background, position, camera_source=None, *, team=None, analyzer=None):
+    def __init__(self, background, position, camera_source=None, *, team=None, analyzer=None,
+                 auto_background=False):
         self.background = background
+        self.auto_background = None
+        if auto_background:
+            from auto_background import AutoBackground
+
+            self.auto_background = AutoBackground()
         self.analyzer = analyzer
         self.team = team
         self.viewport = Viewport()
@@ -377,6 +383,13 @@ class DesktopSession:
         position = {key: value for key, value in self.position.items() if key != "headingDeg"}
         self.pending = encoded_view(view, position)
 
+    def refresh_background(self):
+        if self.panel is not None:
+            return  # Do not replace the background while its settings are edited.
+        if self.auto_background is not None and self.auto_background.tick(self.background, self.position):
+            self.viewport = Viewport()
+            self.update_map()
+
     def handle(self, message):
         self.error = ""
         try:
@@ -475,6 +488,7 @@ class DesktopSession:
                                 self.update_map()
                         elif self.position["status"] != previous["status"]:
                             self.notify_phone()
+                    self.refresh_background()
                     update = self.pending or (self.panel is not None and self.panel.dirty)
                     readable, _, _ = select.select([host], [host] if update else [], [], 0.075)
                     if readable:
@@ -508,6 +522,8 @@ class DesktopSession:
                             self.pending = None
                 return vm.wait(timeout=3)
             finally:
+                if self.auto_background is not None:
+                    self.auto_background.close()
                 if vm.poll() is None:
                     vm.terminate()
                     try:
@@ -522,13 +538,14 @@ class DesktopSession:
 
 
 def run_desktop_map(command, config_fd, background, position, auto_connect, camera_source=None, *, team,
-                    analyzer=None):
+                    analyzer=None, auto_background=False):
     def terminate(signum, frame):
         raise SystemExit(128 + signum)
 
     previous = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        session = DesktopSession(background, position, camera_source, team=team, analyzer=analyzer)
+        session = DesktopSession(background, position, camera_source, team=team, analyzer=analyzer,
+                                 auto_background=auto_background)
         return session.run(command, config_fd, auto_connect)
     finally:
         for sig, handler in previous.items():

@@ -1,0 +1,34 @@
+{
+  "date": "2026-12-17",
+  "issue": 192,
+  "basePR": 200,
+  "baseSHA": "459dda4b1d2d379f4cf3f2c9c085a50df09b57d7",
+  "desktopDependencyPR": 188,
+  "desktopSHA": "4c42c421c5c810b5ceef1545cf867ec31a6012c2",
+  "platform": "Debian 12 Linux arm64; GCC12 ASan/UBSan; Go1.22.12 race; Java17; Python3.11.2 Pillow9.4",
+  "externalNetwork": "disconnected during test runs",
+  "map_auto_background": "PASS: 16 tests",
+  "integration": "PASS: real tacc, .tc Map, tacvm, Runtime and production WM/headless with synthetic phone/provider inputs",
+  "regressions": [
+    "map_session_image_inputs",
+    "map_broker_link",
+    "map_viewport",
+    "map_session_background_two_clients",
+    "map_session_settings_panel",
+    "map_session_phone_camera",
+    "map_session_desktop_analyzer",
+    "map_session_ip_position",
+    "map_session_phone_position"
+  ],
+  "manualLiveProviderPhoneVM": "NOT RUN: user requested offline verification; no guest/phone/key available",
+  "attribution": "geographic crop retains provider notice strip; terms/layout remain open for live acceptance",
+  "sha256": {
+    "app/map/auto_background.py": "ae5fa8bb148f24ee3c88e4c7347915a2cb89dbc976e41f00e5b922b53c54af35",
+    "app/map/desktop_session.py": "53c43028f850823f485fe98cfda08a23ebddfb9b7ddcc0607d868872e135582a",
+    "app/map/launch_session.py": "71a08cf177ba40d7c7ab9eabef9daab5250de4c78f95fb6c188eda9adb385510",
+    "start-map": "39d493b34473b21937bfe0629bee2cc64855b71fc91ffc65dd3f9eb6e74f5346",
+    "tests/map-wm/test_auto_background.py": "ba7e8a317b9fc8e541dfd806226678d0c7c4f9cbcdf003a92a5d793da7e8963c",
+    "tests/map-wm/auto_background_launcher.py": "d1d9012a992c1f59985df71355bc3b1b3022342261cf470a8a0e91827061f819",
+    "window-manager/backend/headless/session_background_test.go": "a1340734d67c11a417bbb0998ffa36230e4cbf31915611e19845e53988b6f916"
+  }
+}

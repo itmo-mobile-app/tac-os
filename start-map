@@ -12,9 +12,13 @@ Usage:
   ./start-map --image FILE --bounds SOUTH NORTH WEST EAST
   ./start-map --map MAP.json
   ./start-map --default-background
+  ./start-map --live-phone-position --auto-background
 
 Choose a PNG or JPEG and its geographic bounds with the gear in Map.
 Map restores the last local selection or opens the bundled map on first use.
+With --auto-background, live phone fixes outside the current bounds request
+a Yandex Static API map in the background (YANDEX_STATIC_API_KEY required).
+Without this flag, background selection never contacts a map provider.
 Select your team color on first launch or change it in the gear menu.
 Use --team-color for a single launch without changing the saved selection.
 Use --client-dir to keep separate profiles on the same computer.
