@@ -260,6 +260,25 @@ func TestLifecycle(t *testing.T) {
 	}
 }
 
+// TestIdleConnection keeps a quiet connection open past the I/O timeout (#189)
+// while a frame that stalls after its first byte still times out.
+func TestIdleConnection(t *testing.T) {
+	path, _ := start(t, 80*time.Millisecond)
+	c := dial(t, path)
+	if _, err := ask(c, "CREATE TABLE t (x INTEGER);"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if r, err := ask(c, "INSERT INTO t (x) VALUES (1);"); err != nil || r["ok"] != true {
+		t.Fatalf("request after idle: %v %v", r, err)
+	}
+	stalled := dial(t, path)
+	_, _ = stalled.Write([]byte{10, 0})
+	if _, err := stalled.Read(make([]byte, 1)); err == nil {
+		t.Fatal("stalled header did not time out")
+	}
+}
+
 type shortWriter struct{ bytes.Buffer }
 
 func (w *shortWriter) Write(p []byte) (int, error) {

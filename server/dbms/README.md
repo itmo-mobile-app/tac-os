@@ -139,7 +139,8 @@ Oversized SELECT responses return RESULT_TOO_LARGE.
 
 Connections share one database; a mutex serializes executor access. Socket I/O
 is outside that mutex. `-io-timeout 5s` controls the deadline for each frame read
-or write; it is not a database execution timeout. The client should use its
+or write; it is not a database execution timeout. The read deadline starts with
+the first byte of a request, so an idle connection stays open between requests. The client should use its
 own timeout and must not blindly retry writes after an ambiguous disconnect.
 With no `-data` argument, database contents are discarded when the process exits.
 There is no authentication protocol, TCP endpoint or transaction support.

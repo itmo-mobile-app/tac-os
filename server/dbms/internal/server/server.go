@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -218,10 +220,19 @@ func (s *Server) handle(conn net.Conn) {
 	defer s.workers.Done()
 	defer func() { _ = conn.Close(); s.mu.Lock(); delete(s.connections, conn); s.mu.Unlock() }()
 	for {
+		// An idle client may wait any time before its next request; Close
+		// unblocks this read on shutdown. The timeout starts with the frame.
+		if err := conn.SetReadDeadline(time.Time{}); err != nil {
+			return
+		}
+		var first [1]byte
+		if _, err := io.ReadFull(conn, first[:]); err != nil {
+			return
+		}
 		if err := conn.SetReadDeadline(time.Now().Add(s.timeout)); err != nil {
 			return
 		}
-		data, err := readFrame(conn)
+		data, err := readFrame(io.MultiReader(bytes.NewReader(first[:]), conn))
 		if err != nil {
 			return
 		}
