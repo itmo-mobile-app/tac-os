@@ -130,7 +130,8 @@ Responsible for:
   confidence, using `spec/analyzer-observation.md`;
 - reading device position and camera heading through Runtime APIs or the desktop launcher;
 - calculating target coordinates;
-- creating an `Observation` with the team from the bracelet color;
+- creating an `Observation` with the team the operator tagged with the camera's sticky team
+  button (#199), or else with the bracelet color reported by the AI;
 - sending local results to the Map process through IPC.
 
 ### Map process

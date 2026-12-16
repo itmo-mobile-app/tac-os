@@ -192,7 +192,8 @@ def require_phone_camera(source):
 
 
 class AnalyzerProcess:
-    """Run the Analyzer (.tc) while the camera preview is live and forward the latest phone pose."""
+    """Run the Analyzer (.tc) while the camera preview is live and the operator has tagged a team
+    (#199), and forward the latest phone pose."""
 
     def __init__(self, vm, program, directory, observer, camera_source):
         require_phone_camera(camera_source)
@@ -201,10 +202,11 @@ class AnalyzerProcess:
         self.proc = None
         self.host = None
         self.pose = None
+        self.team = None
         self.stopped = False
 
-    def start(self, image):
-        app = {"observerId": self.observer, "cycles": 0, "poseSource": "host"}
+    def start(self, image, team):
+        app = {"observerId": self.observer, "cycles": 0, "poseSource": "host", "team": team}
         launch = {"ipcSocket": str(self.directory / "ipc.sock"), "app": app}
         config = self.directory / "analyzer.json"
         with os.fdopen(os.open(config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as target:
@@ -218,18 +220,22 @@ class AnalyzerProcess:
             self.proc = subprocess.Popen([self.vm, self.program, "--config", str(config)], stdin=child, env=env,
                                          start_new_session=True)
 
-    def sync(self, live, image, pose):
-        """Run only while the camera is live, report an unexpected exit once, forward pose changes."""
+    def sync(self, live, image, pose, team):
+        """Run only while the camera is live and `team` is tagged, restart with a new team, report an
+        unexpected exit once and forward pose changes."""
         if self.proc is not None and self.proc.poll() is not None:
             print(f"Map: Analyzer stopped with status {self.proc.returncode}", file=sys.stderr)
             self.close()
             self.stopped = True
-        if not live:
+        if not live or team is None:
             self.close()
             self.stopped = False
-        elif self.proc is None and not self.stopped:
+        elif self.proc is not None and team != self.team:
+            self.close()
+        if live and team is not None and self.proc is None and not self.stopped:
             try:
-                self.start(image)
+                self.start(image, team)
+                self.team = team
             except (OSError, ValueError) as error:
                 print(f"Map: cannot start the Analyzer: {error}", file=sys.stderr)
                 self.close()
@@ -278,6 +284,8 @@ class DesktopSession:
         self.camera_status = "off"
         self.camera_image = None
         self.camera_updates = deque(maxlen=1)
+        # The team the operator tags for every person the camera sees, or None (#199).
+        self.camera_team = None
         self.panel = None
         self.panel_image = None
         self.pending = None
@@ -357,7 +365,17 @@ class DesktopSession:
         self.camera_status = "starting"
         self.update_map()
 
+    def tag_team(self, team):
+        """A sticky button: pressing the active team releases it, the other team replaces it."""
+        if self.analyzer is None or self.camera_status != "live":
+            return
+        self.camera_team = None if self.camera_team == team else team
+        print(f"Map: tagging {self.camera_team} targets" if self.camera_team else "Map: tagging stopped",
+              file=sys.stderr)
+        self.update_map()
+
     def stop_camera(self):
+        self.camera_team = None
         if self.camera is not None:
             self.camera.close()
             self.camera = None
@@ -372,6 +390,8 @@ class DesktopSession:
             view["teamColor"] = self.team
         if self.camera_status == "live":
             view["cameraFrame"] = str(self.camera_image)
+            if self.analyzer is not None:
+                view["cameraTeam"] = self.camera_team or "off"
         if self.panel is not None:
             view = {**view, "settingsPanel": str(self.panel_image)}
         # The phone heading only steers the Analyzer; Map shows no compass.
@@ -449,6 +469,8 @@ class DesktopSession:
             self.start_camera()
         elif packet == b"camera.stop" and self.panel is None:
             self.stop_camera()
+        elif packet in (b"camera.team red", b"camera.team blue") and self.panel is None:
+            self.tag_team(packet.split()[1].decode())
         elif self.panel is None:
             if self.viewport.handle(packet):
                 self.update_map()
@@ -487,7 +509,7 @@ class DesktopSession:
                     if self.analyzer is not None:
                         live = self.camera_status == "live"
                         # The Analyzer uploads the full frame, not the window's preview (#198).
-                        self.analyzer.sync(live, full_frame(self.camera_image), self.position)
+                        self.analyzer.sync(live, full_frame(self.camera_image), self.position, self.camera_team)
                     if self.phone_updates and self.phone is not None:
                         previous = self.position
                         self.position = self.phone_updates.pop()

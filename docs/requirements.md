@@ -126,7 +126,7 @@ acceptance criteria. The new requirements below are pending system acceptance in
 | FR-3 | The Analyzer estimates the camera-relative angle and distance to the player from the image box, the camera's field of view and an assumed player height | Analyzer (`spec/analyzer-observation.md`) |
 | FR-4 | The operator's phone supplies the position and the heading of its camera. The heading is used only for the Analyzer's calculation; the Map shows no compass. The operator can share one position from their own connected phone or watch it move in their local Map window. The window identifies the source and reports the phone's accuracy in meters. Fixed test input must be labelled. | Analyzer, Runtime, Map |
 | FR-5 | The app calculates the target coordinates and creates an `Observation` with a confidence value | Analyzer (`spec/analyzer-observation.md`) |
-| FR-6 | For a confirmed player, team membership comes from the player's bracelet color. Ignore color on unrelated objects. Every `Observation` and `Target` carries `team`: `red`, `blue`, or `unknown` when the color is not determined. The Map shows `unknown` as `?`. | Analyzer, Map, Target Service |
+| FR-6 | For a confirmed player, team membership comes from the team the operator tags with the sticky red or blue camera button; the app analyzes frames only while one is pressed (#199). Without such a tag (a launch without the button), it comes from the player's bracelet color as reported by the AI. Ignore color on unrelated objects. Every `Observation` and `Target` carries `team`: `red`, `blue`, or `unknown` when the color is not determined. The Map shows `unknown` as `?`. | Analyzer, Map, Target Service |
 
 ### Map (client)
 

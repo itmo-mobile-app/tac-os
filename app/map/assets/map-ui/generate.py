@@ -198,6 +198,16 @@ def camera_controls(directory):
             label(draw, (168, 157), 'retry', 14, True, 'mm')
         image.save(directory / f'camera-{state}.png')
 
+    # Sticky team buttons (#199): the pressed one is filled with the team color.
+    for team, key, color in (('red', 'tagRed', '#c44830'), ('blue', 'tagBlue', '#2f6fd0')):
+        for pressed in (False, True):
+            image, draw = canvas(108, 44)
+            draw.rounded_rectangle(box((0, 0, 107, 43)), 8 * scale, fill=color if pressed else surface,
+                                   outline=ink if pressed else border, width=(3 if pressed else 1) * scale)
+            draw.ellipse(box((12, 16, 24, 28)), fill=ink if pressed else color)
+            label(draw, (32, 22), key, 14, True)
+            image.save(directory / f"tag-{team}{'-on' if pressed else ''}.png")
+
 
 if __name__ == '__main__':
     directory = Path(__file__).parent

@@ -532,6 +532,16 @@ fun drawCamera(view: String, assets: String, top: Int, controls: Int) {
 
     window.drawImage(text.concat(assets, "/camera-close.png"), 64, controls, 136, 44);
     if (mode == "live") {
+        // Sticky team buttons (#199): the host advertises them while its Analyzer can run.
+        if (json.hasKey(view, "cameraTeam")) {
+            const tagged: String = json.getString(view, "cameraTeam");
+            let red: String = "/tag-red.png";
+            let blue: String = "/tag-blue.png";
+            if (tagged == "red") { red = "/tag-red-on.png"; }
+            if (tagged == "blue") { blue = "/tag-blue-on.png"; }
+            window.drawImage(text.concat(assets, red), 336, controls, 108, 44);
+            window.drawImage(text.concat(assets, blue), 452, controls, 108, 44);
+        }
         window.drawImage(text.concat(assets, "/camera-live.png"), 616, top, 336, 220);
         window.drawImage(json.getString(view, "cameraFrame"), 624, top + 32, 320, 180);
     } else if (mode == "starting") {
@@ -598,7 +608,7 @@ fun drawViewMarks(state: String, local: Bool, view: String, assets: String, now:
 
 // Keep the full 8-pixel position marker outside each control.
 fun mapLayout(x: Int, y: Int): String {
-    if (inPixelRange(x, 4, 336)) {
+    if (inPixelRange(x, 4, 568)) {
         if (inPixelRange(y, 4, 64)) { return "lower-toolbar"; }
     }
     if (inPixelRange(x, 4, 64)) {
@@ -733,6 +743,11 @@ fun mapAction(event: String, mode: String, layout: String): String {
         if (inPixelRange(x, 64, 200)) {
             if (mode == "off") { return "camera.start"; }
             return "camera.stop";
+        }
+        // The host ignores these without its Analyzer, when no buttons are drawn.
+        if (mode == "live") {
+            if (inPixelRange(x, 336, 444)) { return "camera.team red"; }
+            if (inPixelRange(x, 452, 560)) { return "camera.team blue"; }
         }
     }
     if (mode == "error") {

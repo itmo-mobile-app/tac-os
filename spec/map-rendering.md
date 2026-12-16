@@ -231,6 +231,7 @@ The initial view and each packet have the following flat JSON fields.
 | `imageX`, `imageY`, `imageWidth`, `imageHeight` | Optional destination rectangle for the full source image when zoomed, in logical pixels. |
 | `cameraStatus` | Desktop preview state: `off`, `starting`, `live` or `error`. Omission identifies an older host without camera controls. |
 | `cameraFrame` | Present in a live camera view. Absolute path of the most recent complete 16:9 preview PNG in the launcher's private session directory. |
+| `cameraTeam` | Present in a live camera view while the launcher runs an Analyzer: the tagged team `red` or `blue`, or `off`. Map draws the sticky team buttons only with this field (#199). |
 | `brokerStatus` | Optional desktop indicator. One of `disabled`, `connecting`, `connected`, `retrying`. |
 | `brokerSession`, `brokerHost`, `brokerPort`, `brokerProbe` | Present together while checking a connection. Fresh random session token, numeric IPv4 address, integer port and positive probe sequence number. Omitting the group closes the previous socket. |
 | `latMin`, `latMax`, `lonMin`, `lonMax` | Geographic bounds of the visible area. |
@@ -282,10 +283,10 @@ desktop Map into a Tactical App client (#187). The launcher adds
 private top-level `ipcSocket` to the Map launch config. Map listens on that
 socket with `runtime.ipc_listen()`.
 
-While the camera preview is live, the launcher runs the Analyzer
+While the camera preview is live and the operator has tagged a team, the launcher runs the Analyzer
 (`tests/analyzer-tc/analyzer.bc` in the build directory, target
-`tacos_analyzer_tc`) with `observerId`, `cycles: 0` and
-`poseSource: "host"` (see
+`tacos_analyzer_tc`) with `observerId`, `cycles: 0`,
+`poseSource: "host"` and the tagged `team` (see
 [`analyzer-observation.md`](analyzer-observation.md#configured-loop)). The
 Analyzer analyzes the latest camera frame at its own pace: the launcher sets
 `TACOS_VISION_IMAGE` to a JPEG of the full 1280×720 frame from the phone, written next to the
@@ -295,7 +296,8 @@ v4l2loopback node `/dev/video42`, because the phone heading describes only
 that camera; other preview sources are rejected at launch. The Analyzer runs in
 its own process group, so stopping it also stops its vision helper. Each change
 of the phone position state, including `headingDeg`, is forwarded to the
-Analyzer's standard input as a flat JSON packet. Stopping the camera or opening settings stops the Analyzer.
+Analyzer's standard input as a flat JSON packet. Releasing the team button, stopping the camera or
+opening settings stops the Analyzer; tagging the other team restarts it with that team.
 An unexpected exit is reported once and the Analyzer restarts with the next
 camera start.
 
@@ -346,7 +348,12 @@ the wait and retains the original device identity. Stopping capture clears
 that identity. Direct V4L2 inputs and the test pattern use manual retry.
 Clicking the active camera
 control sends `camera.stop` and restores the map-only view. Opening
-settings also stops capture. Closing the session removes its temporary files. Camera
+settings also stops capture.
+
+With `cameraTeam` in a live view, Map draws two sticky buttons after the team badge in the
+toolbar, `red` at x 336–444 and `blue` at x 452–560, 44 pixels high; the tagged one is filled with
+its color. A click sends `camera.team red` or `camera.team blue`. The launcher toggles: the active
+team's button releases the tag, the other button replaces it. Stopping the camera releases it (#199). Closing the session removes its temporary files. Camera
 actions, images and position fixes are local to the individual client.
 
 ## WM drawing contract

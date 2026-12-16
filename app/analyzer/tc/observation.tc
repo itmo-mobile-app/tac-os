@@ -500,8 +500,9 @@ fun main() {
 // Launch settings: `observerId` (required), `cycles` (optional, default 1; 0 repeats until the
 // process is stopped), `poseSource` (optional): `runtime` (default) reads the Runtime
 // location and orientation APIs, `host` takes the newest pose packet from the launcher (see
-// latestHostPose below), and `statsIntervalMs` (optional, positive, default 60000): the period
-// of the frame summary.
+// latestHostPose below), `statsIntervalMs` (optional, positive, default 60000): the period
+// of the frame summary, and `team` (optional, `red` or `blue`): the team the operator tagged
+// for every person in view, used instead of the AI's bracelet color (#199).
 fun runAnalyzer(config: String) {
     if (!json.hasKey(config, "observerId")) {
         runtime.log("analyzer-missing-observer");
@@ -532,6 +533,14 @@ fun runAnalyzer(config: String) {
             fromHost = true;
         } else if (source != "runtime") {
             runtime.log("analyzer-invalid-pose-source");
+            return;
+        }
+    }
+    let tagged: String = "";
+    if (json.hasKey(config, "team")) {
+        tagged = json.getString(config, "team");
+        if (teamOf(tagged) == "unknown") {
+            runtime.log("analyzer-invalid-team");
             return;
         }
     }
@@ -572,7 +581,7 @@ fun runAnalyzer(config: String) {
         if (fromHost) {
             pose = latestHostPose(pose);
         }
-        const state: String = analyzeFrame(observerId, fromHost, pose);
+        const state: String = analyzeFrame(observerId, fromHost, pose, tagged);
         frames = frames + 1;
         if (state == "") {
             sent = sent + 1;
@@ -637,7 +646,8 @@ fun statsLine(frames: Int, sent: Int, suppressed: Int, unavailable: Int, rejecte
 
 // One frame: device pose, AI recognition, then IPC delivery.
 // Returns the quiet state of the frame, or "" after it has logged a send.
-fun analyzeFrame(observerId: String, fromHost: Bool, pose: String): String {
+// A non-empty `tagged` team replaces the AI's bracelet color.
+fun analyzeFrame(observerId: String, fromHost: Bool, pose: String, tagged: String): String {
     let latitude: Float = 0.0;
     let longitude: Float = 0.0;
     let heading: Float = 0.0;
@@ -695,7 +705,7 @@ fun analyzeFrame(observerId: String, fromHost: Bool, pose: String): String {
     if (reason != 0) {
         return "analyzer-rejected result";
     }
-    const sent: Int = deliver(result, observerId, timestamp, latitude, longitude, heading);
+    const sent: Int = deliver(result, observerId, timestamp, latitude, longitude, heading, tagged);
     runtime.log(text.concat("analyzer-sent ", text.fromInt(sent)));
     return "";
 }
@@ -771,13 +781,17 @@ fun observationJson(observerId: String, team: String, latitude: Float, longitude
 // not from a prebuilt message. Returns 1 after the send, or -1 if it failed.
 // This deliberately uses the same calculation and confidence as the vector tests.
 fun deliver(result: String, observerId: String, timestamp: Int,
-            deviceLatitude: Float, deviceLongitude: Float, heading: Float): Int {
+            deviceLatitude: Float, deviceLongitude: Float, heading: Float, tagged: String): Int {
+    let team: String = tagged;
+    if (team == "") {
+        team = teamOf(vision.teamColor(result));
+    }
     const x: Float = boxValue(result, "x");
     const w: Float = boxValue(result, "w");
     const angle: Float = boxAngle(x, w);
     const distance: Float = boxDistance(x, w, boxValue(result, "h"));
     const message: String = observationJson(
-        observerId, teamOf(vision.teamColor(result)),
+        observerId, team,
         targetLatitude(deviceLatitude, heading, angle, distance),
         targetLongitude(deviceLatitude, deviceLongitude, heading, angle, distance),
         localConfidence(distance), timestamp);
@@ -793,7 +807,7 @@ fun transmit(result: String, observerId: String, timestamp: Int,
     if (frameStatus(result, deviceLatitude, deviceLongitude, heading) != 0) {
         return 0;
     }
-    return deliver(result, observerId, timestamp, deviceLatitude, deviceLongitude, heading);
+    return deliver(result, observerId, timestamp, deviceLatitude, deviceLongitude, heading, "");
 }
 
 // Exercise an absent person, three confirmed people and one confirmed person without a box.

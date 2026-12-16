@@ -158,9 +158,10 @@ def vision_env(directory, mode, color=""):
             "TACOS_TEST_VISION_COLOR": color}, started
 
 
-def case_two_cycles(tacvm, analyzer, receiver, directory):
-    ipc = directory / "two.sock"
-    config = write_config(directory, "two", ipc, cycles=2)
+def case_two_cycles(tacvm, analyzer, receiver, directory, name="two", expected="red", **app):
+    """`team` in `app` is the operator's tag (#199): it replaces the AI's red bracelet."""
+    ipc = directory / f"{name}.sock"
+    config = write_config(directory, name, ipc, cycles=2, **app)
     env, started = vision_env(directory, "present", "red")
     map_process = start_map(tacvm, receiver, directory, ipc)
     try:
@@ -171,7 +172,7 @@ def case_two_cycles(tacvm, analyzer, receiver, directory):
         assert done.stdout.splitlines() == ["analyzer-sent 1", "analyzer-sent 1"], done.stdout
         out, err = map_process.communicate(timeout=BOUND_S)
         assert map_process.returncode == 0, err
-        check_two_observations(out.splitlines(), before, after, "red")
+        check_two_observations(out.splitlines(), before, after, expected)
     finally:
         if map_process.poll() is None:
             map_process.kill()
@@ -300,6 +301,7 @@ def main():
         compile_tc(tacc, HERE / "receiver2.tc", receiver)
 
         case_two_cycles(tacvm, analyzer, receiver, directory)
+        case_two_cycles(tacvm, analyzer, receiver, directory, "tagged", "blue", team="blue")
         case_suppressed(tacvm, analyzer, directory)
         case_map_absent(tacvm, analyzer, directory)
         case_repeated_cycles(tacvm, analyzer, directory)
@@ -322,8 +324,10 @@ def main():
                             "analyzer-invalid-pose-source", poseSource="phone")
         case_invalid_config(tacvm, analyzer, directory, "bad-stats",
                             "analyzer-invalid-stats-interval", statsIntervalMs=0)
+        case_invalid_config(tacvm, analyzer, directory, "bad-team",
+                            "analyzer-invalid-team", team="unknown")
     print("analyzer_tc_live_e2e passed: AI-gated cycles four seconds apart, team, suppression, "
-          "failure codes, stats, absent Map, launcher pose, position, heading and configuration failures")
+          "failure codes, stats, operator team, absent Map, launcher pose, position, heading and configuration failures")
 
 
 if __name__ == "__main__":

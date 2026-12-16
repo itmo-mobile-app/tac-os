@@ -18,7 +18,7 @@ Produced by Analyzer, sent to Map over IPC, and published by Map to the Broker.
 | Field | Type | Notes |
 | --- | --- | --- |
 | `observerId` | String | Identifier of the reporting client/device, 1–64 UTF-8 bytes |
-| `team` | String | Team color of the observed player: `red`, `blue`, or `unknown` when the AI saw no clear team band (FR-6) |
+| `team` | String | Team color of the observed player: tagged by the operator (#199) or the AI's bracelet color: `red`, `blue`, or `unknown` when the AI saw no clear team band (FR-6) |
 | `latitude` | Float | Calculated target latitude |
 | `longitude` | Float | Calculated target longitude |
 | `confidence` | Float | `0.0`–`1.0`, reliability of this single local Observation |

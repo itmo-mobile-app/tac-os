@@ -188,6 +188,7 @@ With a VM launch config, the Analyzer reads these `app` keys:
 | `cycles` | Optional frame count, default `1`; `0` runs until the process is stopped; a negative value logs `analyzer-invalid-cycles` |
 | `poseSource` | Optional `runtime` (default: Runtime location and orientation) or `host`; otherwise `analyzer-invalid-pose-source` |
 | `statsIntervalMs` | Optional period of the frame summary, default `60000`; a value of `0` or less logs `analyzer-invalid-stats-interval` |
+| `team` | Optional `red` or `blue` tagged by the operator (#199): every Observation carries it instead of the AI's bracelet color; any other value logs `analyzer-invalid-team` |
 
 The starts of two frames are at least `4000` ms apart: after a quick frame Analyzer waits with
 `time.sleep` for the rest of the interval, and a slow vision call needs no wait. Four seconds keep

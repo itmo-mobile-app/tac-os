@@ -192,15 +192,19 @@ model, for example `TACOS_VISION_API_URL=https://api.aitunnel.ru/v1`,
    Analyzer state at a time, each line prefixed with the local time, for example
    `analyzer-suppressed absent` while nobody is in view. Once a minute it adds an
    `analyzer-stats` line with the counts of that minute's frames. A failed AI call shows its
-   reason, for example `analyzer-suppressed unavailable: http-429` for a provider rate limit. Without a fix or heading it shows
+   reason, for example `analyzer-suppressed unavailable: http-429` for a provider rate limit.
+   Frames go to the AI only while the **Красный** or **Синий** button next to the camera
+   control is pressed (#199); the terminal shows `Map: tagging red targets`, and every
+   Observation then carries that team. Without a fix or heading it shows
    `analyzer-location-unavailable` or `analyzer-heading-unavailable` and
    uploads nothing.
-2. Point the camera at the person with the bracelet, keeping the whole
+2. Press **Красный** and point the camera at a person, keeping the whole
    person in the frame. Expect `analyzer-sent 1` and a mark with a blue ring
-   at the computed position: red fill for a red bracelet (opponent of team
-   blue), green for a blue one (teammate), gray with `?` when the AI reports
-   no bracelet color.
-3. Point the camera at a scene without a person, for example the bracelet
+   at the computed position, filled red (opponent of team blue). Press
+   **Синий**: new marks are green (teammate). Press **Синий** again: the button
+   releases, the terminal shows `Map: tagging stopped` and no more frames are
+   uploaded.
+3. With a team pressed, point the camera at a scene without a person, for example the bracelet
    alone. Expect `analyzer-suppressed absent` or `uncertain` and no new mark.
 4. Unset `TACOS_VISION_ALLOW_UPLOAD` and restart. Expect
    `analyzer-suppressed unavailable: upload-not-authorized` and no upload.
