@@ -180,6 +180,12 @@ read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY
 ./start-map --client-dir "$profile" --team-color blue --live-phone-position --observer-id phone-A
 ```
 
+To use another OpenAI-compatible provider, also export its base URL, key and
+model, for example `TACOS_VISION_API_URL=https://api.aitunnel.ru/v1`,
+`TACOS_VISION_API_KEY` (read the same way) and
+`TACOS_VISION_MODEL=gemini-2.5-flash-lite`
+([helper README](../../tools/openrouter-vision/README.md#another-openai-compatible-provider-197)).
+
 1. Start sharing on the phone and hold it in landscape with the rear camera
    facing the scene, so that people look upright in the Map camera tile
    (the Analyzer assumes such a 16:9 frame). Start the camera in Map. The terminal shows one

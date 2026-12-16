@@ -29,6 +29,10 @@ The CLI `tools/openrouter-vision/` sends a single
 
 - `Authorization: Bearer $OPENROUTER_API_KEY` (environment only);
 - `model` from `OPENROUTER_MODEL` or explicit CLI argument;
+- another OpenAI-compatible provider replaces OpenRouter through
+  `TACOS_VISION_API_URL` and `TACOS_VISION_API_KEY`, and the Runtime's model
+  through `TACOS_VISION_MODEL` (#197). Its terms and data handling need the
+  same review as OpenRouter's before real frames are sent;
 - one `messages[0].content` array with `text` and
   `image_url.url = data:<mime>;base64,<bytes>`;
 - `temperature = 0` and `max_tokens = 220` by default; for the

@@ -119,9 +119,11 @@ waits for at most 16 seconds for the separate vision helper. The host sets
 `TACOS_VISION_ALLOW_UPLOAD=1` after confirming the image is permitted for use
 with the configured provider.
 The host can select a trusted `TACOS_VISION_HELPER` executable. The default is
-`openrouter-vision` on `PATH`. The helper gets `OPENROUTER_API_KEY` from its
-environment and makes one request with a 15-second deadline to the model
-`nvidia/nemotron-3.5-super-vl:free`.
+`openrouter-vision` on `PATH`. The helper makes one request with a 15-second deadline to the model
+named by `TACOS_VISION_MODEL`, by default `nvidia/nemotron-3.5-super-vl:free` (#197). Runtime passes
+the model as an argument and the rest of its environment unchanged: the helper sends the request to
+OpenRouter, or to the OpenAI-compatible `https` base URL in `TACOS_VISION_API_URL`, with the key from
+`TACOS_VISION_API_KEY`, else `OPENROUTER_API_KEY`.
 
 The result is the validated JSON from the #129 PoC with the team band color, for example
 `{"status":"present","bbox":null,"teamColor":"red"}`. `status` is `present`, `absent` or

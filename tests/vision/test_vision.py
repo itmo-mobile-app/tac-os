@@ -30,6 +30,7 @@ def main(tacc, tacvm):
         helper.chmod(0o700)
         started = work / "helper.pid"
         env = os.environ.copy()
+        env.pop("TACOS_VISION_MODEL", None)
         env.pop("OPENROUTER_API_KEY", None)
         env.update(
             TACOS_VISION_HELPER=str(helper),
@@ -61,6 +62,9 @@ def main(tacc, tacvm):
                  "empty-content": "empty-content", "stall-after-output": "timeout"}
         for mode, code in codes.items():
             assert run(tacvm, bytecode, dict(env, TACOS_TEST_VISION_MODE=mode), mode) == unavailable(code), mode
+        # The host-selected model reaches the helper; the fake rejects any other one (#197).
+        chosen = dict(env, TACOS_TEST_VISION_MODE="present", TACOS_VISION_MODEL="provider/other-vision")
+        assert run(tacvm, bytecode, chosen, "chosen model")[0] == "present"
         pid = started.read_text(encoding="ascii")
         assert not Path(f"/proc/{pid}").exists(), "timed-out helper was not reaped"
         missing = dict(env, TACOS_VISION_HELPER=str(work / "missing helper"))

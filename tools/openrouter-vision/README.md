@@ -41,7 +41,24 @@ of `main.go` is needed. Other model slugs keep the original 220-token request
 without NVIDIA-specific settings.
 
 Optional `-timeout 20s` (15s by default, maximum 60s) and
-`-model other-provider/vision-model` override. The API key must be provided
+`-model other-provider/vision-model` override.
+
+### Another OpenAI-compatible provider (#197)
+
+`TACOS_VISION_API_URL` replaces OpenRouter with any OpenAI-compatible API, given
+as an `https` base URL; the helper appends `/chat/completions`. Its key goes in
+`TACOS_VISION_API_KEY`, which takes precedence over `OPENROUTER_API_KEY`. For
+example, for AITUNNEL (payment from Russia):
+
+```sh
+export TACOS_VISION_API_URL='https://api.aitunnel.ru/v1'
+read -rs TACOS_VISION_API_KEY && export TACOS_VISION_API_KEY
+export OPENROUTER_MODEL='gemini-2.5-flash-lite'
+go run . -image /path/to/approved-test-image.jpg -send-image
+```
+
+Model names follow the provider's catalog. The Runtime takes its model from
+`TACOS_VISION_MODEL` instead of `OPENROUTER_MODEL`. The API key must be provided
 through the environment, never in a command argument or checked-in file.
 Do **not** put real keys in this README, screenshots, test logs or issues.
 

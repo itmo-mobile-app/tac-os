@@ -290,3 +290,43 @@ func TestResultEncodingKeepsAllKeys(t *testing.T) {
 		}
 	}
 }
+
+// Another OpenAI-compatible provider is selected through the environment (#197).
+func TestProviderFromEnvironment(t *testing.T) {
+	t.Setenv("TACOS_VISION_API_URL", "")
+	t.Setenv("TACOS_VISION_API_KEY", "")
+	t.Setenv("OPENROUTER_API_KEY", "openrouter-key")
+	if endpoint, err := apiEndpoint(); err != nil || endpoint != openRouterEndpoint {
+		t.Fatalf("default endpoint: %q %v", endpoint, err)
+	}
+	if apiKey() != "openrouter-key" {
+		t.Fatal("OPENROUTER_API_KEY is not the fallback key")
+	}
+	t.Setenv("TACOS_VISION_API_KEY", "provider-key")
+	if apiKey() != "provider-key" {
+		t.Fatal("TACOS_VISION_API_KEY is not preferred")
+	}
+	for base, want := range map[string]string{
+		"https://api.example.ru/v1":  "https://api.example.ru/v1/chat/completions",
+		"https://api.example.ru/v1/": "https://api.example.ru/v1/chat/completions",
+	} {
+		t.Setenv("TACOS_VISION_API_URL", base)
+		if endpoint, err := apiEndpoint(); err != nil || endpoint != want {
+			t.Fatalf("%s: %q %v", base, endpoint, err)
+		}
+	}
+	for _, base := range []string{"http://api.example.ru/v1", "https://user:pass@api.example.ru/v1",
+		"https://api.example.ru/v1?key=1", "api.example.ru/v1", "https:///v1"} {
+		t.Setenv("TACOS_VISION_API_URL", base)
+		if _, err := apiEndpoint(); err == nil {
+			t.Fatalf("accepted %q", base)
+		}
+	}
+	// An invalid URL fails before the image is read or anything is sent.
+	t.Setenv("TACOS_VISION_API_URL", "http://api.example.ru/v1")
+	var out bytes.Buffer
+	err := run([]string{"-image", filepath.Join(t.TempDir(), "missing.png"), "-send-image", "-model", "m"}, &out)
+	if err == nil || !strings.Contains(err.Error(), "TACOS_VISION_API_URL") {
+		t.Fatalf("expected URL validation error: %v", err)
+	}
+}

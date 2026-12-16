@@ -74,8 +74,11 @@ private:
 };
 
 pid_t start_helper(const char* executable, const char* image, int output_fd, int error_fd) {
+    // The host may pick another model of its provider (#197).
+    const char* model = std::getenv("TACOS_VISION_MODEL");
+    if (!model || !*model) model = "nvidia/nemotron-3.5-super-vl:free";
     const char* argv[] = {executable, "-image", image, "-send-image", "-model",
-                          "nvidia/nemotron-3.5-super-vl:free", "-timeout", "15s", nullptr};
+                          model, "-timeout", "15s", nullptr};
     posix_spawn_file_actions_t actions;
     if (::posix_spawn_file_actions_init(&actions) != 0) return -1;
 

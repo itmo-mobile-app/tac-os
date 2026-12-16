@@ -13,6 +13,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -261,6 +262,28 @@ func recognize(ctx context.Context, client *http.Client, endpoint, apiKey, model
 	return parseResult(choice.Message.Content)
 }
 
+// apiEndpoint is the chat completions URL: OpenRouter, or the OpenAI-compatible
+// base URL in TACOS_VISION_API_URL (#197). The key goes only to https hosts.
+func apiEndpoint() (string, error) {
+	base := os.Getenv("TACOS_VISION_API_URL")
+	if base == "" {
+		return openRouterEndpoint, nil
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("TACOS_VISION_API_URL must be an https base URL such as https://api.example.com/v1")
+	}
+	return strings.TrimSuffix(base, "/") + "/chat/completions", nil
+}
+
+// apiKey prefers TACOS_VISION_API_KEY for another provider over OPENROUTER_API_KEY.
+func apiKey() string {
+	if key := os.Getenv("TACOS_VISION_API_KEY"); key != "" {
+		return key
+	}
+	return os.Getenv("OPENROUTER_API_KEY")
+}
+
 func run(args []string, output io.Writer) error {
 	flags := flag.NewFlagSet("openrouter-vision", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -280,9 +303,13 @@ func run(args []string, output io.Writer) error {
 	if *timeout <= 0 || *timeout > 60*time.Second {
 		return errors.New("timeout must be in (0, 60s]")
 	}
-	key := os.Getenv("OPENROUTER_API_KEY")
+	endpoint, err := apiEndpoint()
+	if err != nil {
+		return err
+	}
+	key := apiKey()
 	if key == "" {
-		return errors.New("OPENROUTER_API_KEY is missing")
+		return errors.New("TACOS_VISION_API_KEY or OPENROUTER_API_KEY is missing")
 	}
 	data, mime, err := loadImage(*imagePath)
 	if err != nil {
@@ -294,7 +321,7 @@ func run(args []string, output io.Writer) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	res, err := recognize(context.Background(), client, openRouterEndpoint, key, *model, mime, data)
+	res, err := recognize(context.Background(), client, endpoint, key, *model, mime, data)
 	if err != nil {
 		return err
 	}

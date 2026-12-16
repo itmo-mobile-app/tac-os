@@ -202,6 +202,10 @@ approved in `spec/runtime-api.md`. Remaining open:
   give wrong distances; detection of these cases is not designed.
 
 OpenRouter is the selected provider for this sprint. The coordinator excluded YOLO in #170.
+Another OpenAI-compatible provider can be configured through the environment (#197), for example
+AITUNNEL, which accepts payment from Russia. Open: the coordinator's approval of such a provider
+under the NFR-1/C-8 exception, its terms and data handling (it forwards frames to the model's
+vendor abroad), and which of its models meets the #104 evaluation on the project's images.
 
 ## Domain model
 
