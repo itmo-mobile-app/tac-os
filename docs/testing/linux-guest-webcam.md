@@ -59,7 +59,7 @@ when it appears. [UTM USB sharing](https://docs.getutm.app/guest-support/sharing
 
 Build the [TAC-OS preview application](#build-the-preview-application) once.
 Install ADB, a camera-capable scrcpy with V4L2 output, the V4L2 utilities and
-the loopback module in the guest. On Ubuntu with a suitable scrcpy package:
+the loopback module in the guest. Ubuntu 26.04 ships a suitable scrcpy 3.3.4 in Universe:
 
 ```sh
 sudo apt install adb scrcpy v4l-utils v4l2loopback-dkms "linux-headers-$(uname -r)"
@@ -79,6 +79,17 @@ the device listing. Otherwise, if video number 42 is free, load the module:
 ```sh
 sudo modprobe v4l2loopback devices=1 video_nr=42 card_label=TAC-OS-phone exclusive_caps=1
 ```
+
+To load the same device after every reboot, add the module and its options to the boot configuration:
+
+```sh
+echo v4l2loopback | sudo tee /etc/modules-load.d/tacos-v4l2loopback.conf
+echo "options v4l2loopback devices=1 video_nr=42 card_label=TAC-OS-phone exclusive_caps=1" \
+    | sudo tee /etc/modprobe.d/tacos-v4l2loopback.conf
+```
+
+If `modprobe` reports `Key was rejected by service`, Secure Boot is on in the guest: turn it off in
+the VM settings or enroll the DKMS signing key.
 
 ### Open and close the phone preview
 
@@ -106,8 +117,10 @@ line in the terminal. Reconnect the cable, assign the phone to the guest
 again in UTM if needed, then rerun the same launcher and move the chart
 to confirm recovery. Turn off USB debugging when the demonstration is over.
 
-The prepared S23 guest also has a local convenience command,
-`bash build/s23-tools/preview.sh`, for its unpacked tools.
+The S23 test guest used for the reports could not reach APT at first, so it runs unpacked copies of
+the same Ubuntu packages from `build/s23-tools` with a local convenience command,
+`bash build/s23-tools/preview.sh`. That directory is not created by the setup script; a new guest
+installs the packages with APT as above.
 
 The portable launcher was checked with a generated moving pattern on an
 idle loopback node, using the TAC-OS VM and SDL Window Manager on Xvfb.

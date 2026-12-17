@@ -264,6 +264,109 @@ tests/      — интеграционные и end-to-end тесты
 на сервере. Команда `./tools/setup-ubuntu all` собирает обе части на одном ПК.
 Ключ `--dry-run` покажет действия без установки пакетов.
 
+### Установка с нуля
+
+Порядок для одной гостевой Ubuntu 26.04 с рабочим столом (например, в UTM на macOS), где работают и сервер,
+и клиент. Для отдельного сервера выполните на нём шаги 1–2 с ролью `server` и шаг 7. Нужны интернет для
+первой сборки, Galaxy S23 с USB-кабелем и ключ ИИ-сервиса.
+
+1. Установите Git и скачайте проект:
+
+   ```sh
+   sudo apt update && sudo apt install -y git
+   git clone https://github.com/itmo-mobile-app/tac-os.git
+   cd tac-os
+   ```
+
+2. Соберите проект. Скрипт установит пакеты через `apt` и соберёт компилятор, VM, Window Manager, Map,
+   Analyzer, Broker, СУБД и Target Service ([подробнее](docs/testing/ubuntu-setup.md)):
+
+   ```sh
+   ./tools/setup-ubuntu all
+   ```
+
+3. Установите мост камеры. В Ubuntu 26.04 пакет `scrcpy` версии 3.3.4 умеет снимать камеру телефона и
+   выводить видео в V4L2. Модуль `v4l2loopback` создаёт устройство `/dev/video42`, из которого Map
+   берёт кадры. Файлы в `/etc` загружают модуль после каждой перезагрузки:
+
+   ```sh
+   sudo apt install -y scrcpy v4l-utils v4l2loopback-dkms "linux-headers-$(uname -r)"
+   echo v4l2loopback | sudo tee /etc/modules-load.d/tacos-v4l2loopback.conf
+   echo "options v4l2loopback devices=1 video_nr=42 card_label=TAC-OS-phone exclusive_caps=1" \
+       | sudo tee /etc/modprobe.d/tacos-v4l2loopback.conf
+   sudo modprobe v4l2loopback
+   v4l2-ctl --list-devices
+   ```
+
+   В списке должно быть устройство `TAC-OS-phone` с узлом `/dev/video42`. Если `modprobe` сообщает
+   `Key was rejected by service`, в гостевой системе включена Secure Boot: отключите её в настройках
+   ВМ или зарегистрируйте ключ DKMS.
+
+4. Соберите helper ИИ-распознавания и добавьте каталог в `PATH` навсегда:
+
+   ```sh
+   go -C tools/openrouter-vision build -o "$HOME/.local/bin/openrouter-vision" .
+   grep -qs 'HOME/.local/bin' ~/.profile || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
+   export PATH="$HOME/.local/bin:$PATH"
+   ```
+
+5. Подготовьте телефон. На S23 откройте **Настройки → Сведения о телефоне → Сведения о ПО**, семь раз
+   нажмите **Номер сборки**, затем включите **Параметры разработчика → Отладка по USB**. Подключите
+   кабель и передайте телефон в гостевую систему: в UTM нажмите кнопку USB на панели запущенной ВМ и
+   выберите устройство Samsung. Разрешите отладку на телефоне и проверьте:
+
+   ```sh
+   adb devices
+   ```
+
+   Телефон должен быть в состоянии `device`. [Подробнее о камере S23](docs/testing/linux-guest-webcam.md#galaxy-s23-with-usb-debugging-and-scrcpy).
+
+6. Задайте ключ ИИ и разрешите отправку снимков. Ключ вводится без отображения и не сохраняется в
+   файлах. Для OpenRouter:
+
+   ```sh
+   read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY
+   export TACOS_VISION_ALLOW_UPLOAD=1
+   ```
+
+   Для AITUNNEL (оплата из России) вместо этого:
+
+   ```sh
+   export TACOS_VISION_API_URL=https://api.aitunnel.ru/v1 TACOS_VISION_MODEL=gemini-2.5-flash-lite
+   read -rs TACOS_VISION_API_KEY && export TACOS_VISION_API_KEY
+   export TACOS_VISION_ALLOW_UPLOAD=1
+   ```
+
+7. Во втором терминале запустите сервер. Для работы с других компьютеров укажите
+   `--host` с IPv4-адресом этой машины в локальной сети ([подробнее](#подключение-к-broker)):
+
+   ```sh
+   cd tac-os && ./start-server
+   ```
+
+8. В первом терминале запустите Map в графическом сеансе:
+
+   ```sh
+   ./start-map --live-phone-position --observer-id ИМЯ --auto-background
+   ```
+
+9. В окне Map:
+   - выберите цвет своей команды;
+   - в **⚙ → Сеть** введите адрес `127.0.0.1` и порт `8080` (или адрес сервера) и нажмите
+     **«Подключить»**: индикатор справа внизу станет зелёным;
+   - в **⚙ → Геолокация телефона по USB** нажмите **«Подключить»**, а на телефоне — **Start sharing**,
+     и разрешите геолокацию;
+   - закройте настройки кнопкой **«Закрыть»** и нажмите **«Камера»**.
+
+10. Держите телефон горизонтально задней камерой к игрокам и нажмите **«Красный»** или **«Синий»** —
+    цвет команды тех, кого снимаете. В терминале появятся `Map: tagging red targets`, а при человеке
+    в кадре — `analyzer-sent 1`; на карте появится отметка. Раз в минуту Analyzer пишет сводку
+    `analyzer-stats`, а при сбое ИИ — причину, например `analyzer-suppressed unavailable: http-401`
+    при неверном ключе.
+
+После обновления репозитория (`git pull`) повторите сборку без установки пакетов:
+`./tools/setup-ubuntu all --build-only` и шаг 4.
+
 ### Запуск Map на каждом компьютере
 
 После [сборки проекта](docs/testing/session-map.md) запустите Map из корня репозитория в графическом сеансе Linux.
