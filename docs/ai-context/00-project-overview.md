@@ -104,7 +104,8 @@ Responsible for:
 - reading device position and orientation;
 - deriving observation confidence (policy in `spec/analyzer-observation.md`);
 - calculating target coordinates from the image box and device pose;
-- creating observations with the team of the bracelet color.
+- creating observations with the team the operator tagged with the camera's team button (#199),
+  or else with the team of the bracelet color.
 
 ### Map
 
@@ -117,7 +118,9 @@ Responsible for:
 - receiving aggregated updates from the central system.
 
 The ArUco marker detector and `camera.detectMarkers()` were removed in #187; the
-bracelet gives the team, not the identity of a player. The desktop launcher
+bracelet gives the team, not the identity of a player. Because the model rarely reads a bracelet
+on a camera frame, the desktop operator tags the team with a sticky red or blue button, and frames
+are analyzed only while one is pressed (#199). The desktop launcher
 supplies the latest frame of the USB phone camera as the still image of
 `vision.recognize() -> String` (`spec/runtime-api.md`). Runtime passes it to the
 separate `openrouter-vision` helper executable, which does not execute `.tc`

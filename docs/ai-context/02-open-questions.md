@@ -197,6 +197,10 @@ approved in `spec/runtime-api.md`. Remaining open:
   model are not measured; HTTP 429 suppresses the frame.
 - The model returns one box and one bracelet color per frame, so a frame with several players
   reports at most one of them. Which player it describes is the model's choice.
+- In live tests the model named a bracelet color in 1–2 of 80–130 frames, also with the full
+  1280×720 frame (#198), so the desktop operator tags the team with a sticky button (#199). Every
+  person in view then gets the tagged team, including a player of the other team in the same
+  frame. Whether the bracelet color is still needed in the model prompt is open.
 - The distance assumes that the box holds one whole standing player of 1.7 m in an upright
   landscape image. Partly hidden, crouching or shorter players, and portrait or tilted phones,
   give wrong distances; detection of these cases is not designed.

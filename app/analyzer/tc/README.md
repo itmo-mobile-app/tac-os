@@ -106,9 +106,10 @@ rules apply. An Observation is sent only for `present` with a box (FR-2):
 `absent`, `uncertain` and unavailable vision suppress the frame, and `present`
 without a box is rejected. A frame without a usable pose uploads nothing.
 
-The box gives the angle and distance of the person. The color from
-`vision.teamColor(result)` (the team bracelet or armband) becomes
-`Observation.team`: `red`, `blue`, or `unknown` without a color (FR-6). One
+The box gives the angle and distance of the person. The team tagged by the operator in the
+`team` launch setting (#199) becomes `Observation.team`; without it, the color from
+`vision.teamColor(result)` (the team bracelet or armband) does: `red`, `blue`, or `unknown`
+without a color (FR-6). One
 frame gives at most one Observation; Target Service assigns its `targetId`.
 
 The extended `analyzer_tc_live_e2e` exercises the real Analyzer with the

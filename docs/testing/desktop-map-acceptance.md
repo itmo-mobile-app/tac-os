@@ -167,9 +167,10 @@ This check needs the client build from section 1, `openrouter-vision` on
 `PATH`, the phone connected by USB as in section 3, and a person who agrees
 to be photographed wearing a red or blue bracelet. The Analyzer works only
 with the USB phone camera (`/dev/video42`), because the phone heading
-describes only that camera. While the camera is live and the phone supplies
-a fix and heading, the latest frame is uploaded to OpenRouter at most once a
-second. Use only scenes that are permitted for the provider and keep the API
+describes only that camera. While the camera is live, a team button is
+pressed and the phone supplies a fix and heading, the latest full frame is
+uploaded to OpenRouter, or the provider in `TACOS_VISION_API_URL`, at most
+once every four seconds. Use only scenes that are permitted for the provider and keep the API
 key out of logs.
 
 ```sh
