@@ -93,7 +93,7 @@ A Runtime function may internally use Linux system calls, system libraries, devi
 A program written in `.tc` may conceptually call:
 
 ```text
-camera.detectMarkers()
+vision.recognize()
 location.get()
 ipc.send(...)
 thread.start(...)
@@ -120,32 +120,30 @@ Linux / system component
 
 The initial Runtime call ABI is fixed in `spec/runtime-api.md`; additional Runtime functions are introduced incrementally.
 
-## Camera API and private detector
+## Camera and vision APIs
 
-The planned public platform entry point for Analyzer is `camera.detectMarkers()`. The C++ Runtime
-delegates recognition to a private Go helper process over a local Unix-domain socket. The helper
-owns camera capture and OpenCV-based marker detection; only marker ids, angles, and distances
-cross this IPC boundary, not camera frames.
+The ArUco marker detector and its `camera.detectMarkers()` call were removed in #187. The Runtime
+camera API keeps only the local preview (`camera.preview()`, see "Physical deployment").
 
-Runtime starts the private Go helper lazily, reuses its socket connection, and owns
-its shutdown. For each `DETECT` request the helper returns a JSON array of
-`id`, `relativeAngle` and `distance` in a success envelope, or a distinct
-camera/processing error. See `spec/camera-detector-protocol.md` for JSONL
-framing, error codes, bounded timeouts and lifecycle.
+Analyzer gets the person in the frame from the still-image vision API (`spec/runtime-api.md`,
+approved). `vision.recognize() -> String` passes the image authorized by the
+Linux host to a separate helper executable (`openrouter-vision` by default), waits for at most
+16 seconds and returns the validated JSON result: status, image box and bracelet color. The empty
+String means unavailable vision. `vision.status`, `vision.bbox` and `vision.teamColor` read the
+result without I/O. Analyzer paces its frames with `time.sleep(ms)`.
 
-The initial public call `camera.detectMarkers() -> String` returns only the
-JSON array (or reports a Runtime error). This temporarily avoids changing
-the current VM value layout. Native `Float` and a typed `Detection[]`
-return type remain later work. The public function is registered in the C++
-Runtime and its Unix-socket client is implemented, with synthetic-fixture and
-failure tests in `docs/testing/camera-runtime.md`. No language changes or
-typed detection representation are included.
-
-The detector is not a third Tactical App process: Analyzer and Map remain independent `.tc`/VM
+The helper is not a third Tactical App process: Analyzer and Map remain independent `.tc`/VM
 processes and exchange application observations via `spec/ipc.md`. The Analyzer computes target
-coordinates and builds observations; no application business logic lives in the detector.
+coordinates and builds observations; no application business logic lives in the helper.
 
 ## Physical deployment
+
+For a local USB camera check, a `.tc` program can call `camera.preview()`.
+Runtime uses the host-selected V4L2 node and GStreamer display sink for the
+duration of the call. WM supplies the native surface of the application's
+existing window and owns its lifecycle. Only the completion status returns to bytecode.
+The optional multimedia dependency and test-pattern mode are described in the
+[Linux guest webcam runbook](../testing/linux-guest-webcam.md#open-the-preview-from-a-tac-os-application).
 
 VM and Runtime are separate architectural responsibilities, but they do not need to be separate operating-system processes.
 
@@ -241,8 +239,6 @@ Map .tc code
 
 The primary Analyzer-to-Map scenario already has an approved Unix-domain socket
 and newline-delimited JSON `OBSERVATION` message contract (`spec/ipc.md`).
-The private Runtime ↔ Go Marker Detector IPC is a separate Unix-domain socket
-protocol (`spec/camera-detector-protocol.md`).
 
 ## Window Manager access
 

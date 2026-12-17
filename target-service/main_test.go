@@ -53,14 +53,18 @@ func (m *mockDB) Exec(_ context.Context, sql string) (dbclient.Result, error) {
 		if m.rows == nil {
 			m.rows = map[string]bool{}
 		}
-		if strings.Contains(sql, "'a'") {
-			m.rows["a"] = true
-		}
+		// VALUES ('target id', ...): remember the unquoted target_id literal.
+		_, values, _ := strings.Cut(sql, "VALUES (")
+		literal, _, _ := strings.Cut(values, ", ")
+		m.rows[strings.ReplaceAll(strings.Trim(literal, "'"), "''", "'")] = true
 	}
 	return dbclient.Result{OK: true}, nil
 }
 func obs(id string, confidence float64, ts int64) string {
-	b, _ := json.Marshal(aggregation.Observation{TargetID: "a", ObserverID: id, Latitude: 0, Longitude: 0, Confidence: confidence, Timestamp: ts})
+	return teamObs(id, "red", confidence, ts)
+}
+func teamObs(id, team string, confidence float64, ts int64) string {
+	b, _ := json.Marshal(aggregation.Observation{ObserverID: id, Team: team, Latitude: 0, Longitude: 0, Confidence: confidence, Timestamp: ts})
 	return string(b)
 }
 func TestPersistenceDuplicateAndDecay(t *testing.T) {
@@ -81,7 +85,7 @@ func TestPersistenceDuplicateAndDecay(t *testing.T) {
 			t.Fatalf("ingest: %v %t", err, ok)
 		}
 	}
-	if math.Abs(updates[len(updates)-1].Probability-0.92) > 1e-9 {
+	if math.Abs(updates[len(updates)-1].Probability-0.92) > 1e-9 || updates[len(updates)-1].TargetID != "o1:1800000000000" {
 		t.Fatalf("probability %+v", updates)
 	}
 	n := len(m.statements)
@@ -112,6 +116,35 @@ func TestPersistenceDuplicateAndDecay(t *testing.T) {
 		t.Fatalf("stale emitted again: %v", err)
 	}
 }
+func TestAssignedTargetAndTeamArePersisted(t *testing.T) {
+	m := &mockDB{}
+	var updates []aggregation.Target
+	now := time.UnixMilli(1800000000000)
+	s := newService(m, func(t aggregation.Target) error { updates = append(updates, t); return nil }, func() time.Time { return now })
+	ctx := context.Background()
+	for _, payload := range []string{obs("o1", 0.8, now.UnixMilli()), teamObs("o2", "blue", 0.6, now.UnixMilli()), obs("o3", 0.6, now.UnixMilli())} {
+		if ok, err := s.observation(ctx, payload); err != nil || !ok {
+			t.Fatalf("ingest %s: %v %t", payload, err, ok)
+		}
+	}
+	if len(updates) != 3 || updates[0].TargetID != "o1:1800000000000" || updates[1].TargetID != "o2:1800000000000" ||
+		updates[1].Team != "blue" || updates[2].TargetID != "o1:1800000000000" || math.Abs(updates[2].Probability-0.92) > 1e-9 {
+		t.Fatalf("unexpected assignment: %+v", updates)
+	}
+	for _, want := range []string{
+		"INSERT INTO observations (target_id, observer_id, team, latitude, longitude, confidence, timestamp, normalized_timestamp) VALUES ('o2:1800000000000', 'o2', 'blue', 0.0, 0.0, 0.6, 1800000000000, 1800000000000);",
+		"INSERT INTO observations (target_id, observer_id, team, latitude, longitude, confidence, timestamp, normalized_timestamp) VALUES ('o1:1800000000000', 'o3', 'red', 0.0, 0.0, 0.6, 1800000000000, 1800000000000);",
+		"INSERT INTO targets (target_id, team, latitude, longitude, probability, last_seen_at) VALUES ('o2:1800000000000', 'blue', 0.0, 0.0, 0.6, 1800000000000);",
+	} {
+		found := false
+		for _, sql := range m.statements {
+			found = found || sql == want
+		}
+		if !found {
+			t.Fatalf("missing %s in %q", want, m.statements)
+		}
+	}
+}
 func TestFailureDoesNotPublish(t *testing.T) {
 	for _, fail := range []string{"INSERT INTO observations", "SELECT target_id", "INSERT INTO targets"} {
 		t.Run(fail, func(t *testing.T) {
@@ -135,7 +168,9 @@ func TestMalformedMessagesAndQuotedIDs(t *testing.T) {
 	updates := 0
 	now := time.UnixMilli(1800000000000)
 	s := newService(m, func(aggregation.Target) error { updates++; return nil }, func() time.Time { return now })
-	for _, payload := range []string{"{}", "bad", `{"targetId":"a","observerId":"x","latitude":0,"longitude":0,"confidence":9,"timestamp":1800000000000}`, obs("x", .8, now.UnixMilli()+6000), obs("x", .8, now.UnixMilli()-120000)} {
+	for _, payload := range []string{"{}", "bad", `{"observerId":"x","team":"red","latitude":0,"longitude":0,"confidence":9,"timestamp":1800000000000}`,
+		`{"targetId":"a","observerId":"x","latitude":0,"longitude":0,"confidence":0.8,"timestamp":1800000000000}`,
+		teamObs("x", "green", .8, now.UnixMilli()), obs("x", .8, now.UnixMilli()+6000), obs("x", .8, now.UnixMilli()-120000)} {
 		_, err := s.observation(context.Background(), payload)
 		if err == nil {
 			t.Fatalf("accepted %s", payload)
@@ -144,11 +179,11 @@ func TestMalformedMessagesAndQuotedIDs(t *testing.T) {
 	if updates != 0 || len(m.statements) != 0 {
 		t.Fatal("invalid observation reached persistence")
 	}
-	valid := strings.Replace(obs("o1", 0.8, now.UnixMilli()), `"a"`, `"O'Reilly"`, 1)
+	valid := strings.Replace(obs("o1", 0.8, now.UnixMilli()), `"o1"`, `"O'Reilly"`, 1)
 	if _, err := s.observation(context.Background(), valid); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(m.statements[0], "'O''Reilly'") {
+	if !strings.Contains(m.statements[0], "('O''Reilly:1800000000000', 'O''Reilly', 'red', ") {
 		t.Fatalf("SQL not escaped: %s", m.statements[0])
 	}
 }
@@ -323,12 +358,19 @@ func TestSystemRealBrokerAndDBMS(t *testing.T) {
 	if !found92 || !foundDecay {
 		t.Fatalf("expected 2-observer confidence and timer decay; found92=%v decay=%v received=%d", found92, foundDecay, received)
 	}
-	r, err := db.Exec(context.Background(), "SELECT * FROM observations;")
+	// Both observations were merged server-side into the target the first one created.
+	targetID := fmt.Sprintf("one:%d", now)
+	r, err := db.Exec(context.Background(), "SELECT target_id, team FROM observations;")
 	if err != nil || len(r.Rows) != 2 {
 		t.Fatalf("DB observations: %v %+v", err, r)
 	}
-	r, err = db.Exec(context.Background(), "SELECT * FROM targets WHERE target_id = 'a';")
-	if err != nil || len(r.Rows) != 1 {
+	for _, row := range r.Rows {
+		if len(row) != 2 || row[0] != targetID || row[1] != "red" {
+			t.Fatalf("DB observation assignment: %+v", r)
+		}
+	}
+	r, err = db.Exec(context.Background(), "SELECT * FROM targets WHERE target_id = "+dbclient.SQLString(targetID)+";")
+	if err != nil || len(r.Rows) != 1 || r.Rows[0][1] != "red" {
 		t.Fatalf("DB target: %v %+v", err, r)
 	}
 	// Broker loss must be visible to the service (not silently ignored).
@@ -371,5 +413,29 @@ func TestAmbiguousWriteNoReplay(t *testing.T) {
 				t.Fatalf("replay or publish: writes=%d publications=%d->%d", writes, before, publications)
 			}
 		})
+	}
+}
+
+// Each accepted Observation is logged with its observer, team, target and outcome (#196).
+func TestObservationLogLine(t *testing.T) {
+	now := time.UnixMilli(1800000000000)
+	s := newService(&mockDB{}, func(aggregation.Target) error { return nil }, func() time.Time { return now })
+	var lines []string
+	s.logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	ctx := context.Background()
+	if err := s.initSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range []string{obs("o1", 0.8, now.UnixMilli()), obs("o2", 0.6, now.UnixMilli()), obs("o1", 1, now.UnixMilli())} {
+		if _, err := s.observation(ctx, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{
+		`observation processed observer="o1" team=red target="o1:1800000000000" created probability=0.80`,
+		`observation processed observer="o2" team=red target="o1:1800000000000" updated probability=0.92`,
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("log lines:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }

@@ -23,8 +23,6 @@ import (
 	"github.com/itmo-mobile-app/tac-os/window-manager/backend"
 )
 
-const tacticalTargetID = "17"
-
 type tacticalClient struct {
 	wm, mapVM *process
 	ipc       string
@@ -45,9 +43,9 @@ func TestTacticalE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tacc, vm, camera := os.Getenv("TACOS_TACC"), os.Getenv("TACOS_TACVM"), os.Getenv("TACOS_CAMERA_HELPER")
-	if tacc == "" || vm == "" || camera == "" {
-		t.Fatal("TACOS_TACC, TACOS_TACVM and TACOS_CAMERA_HELPER are required; run the tactical_system_e2e CTest")
+	tacc, vm := os.Getenv("TACOS_TACC"), os.Getenv("TACOS_TACVM")
+	if tacc == "" || vm == "" {
+		t.Fatal("TACOS_TACC and TACOS_TACVM are required; run the tactical_system_e2e CTest")
 	}
 	buildDir := t.TempDir()
 	b, err := buildComponents(buildCtx, root, buildDir, false)
@@ -80,24 +78,27 @@ func TestTacticalE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mapConfig := map[string]any{"image": filepath.Join(root, "app/map/assets/test-map.png"), "brokerHost": host, "brokerPort": port, "ownTeam": 0, "uiDirectory": filepath.Join(root, "app/map/assets/map-ui")}
+	mapConfig := map[string]any{"image": filepath.Join(root, "app/map/assets/test-map.png"), "brokerHost": host, "brokerPort": port, "teamColor": "blue", "uiDirectory": filepath.Join(root, "app/map/assets/map-ui")}
 	maps := []tacticalClient{
 		startTacticalMap(f, b.wm, vm, mapBC, "a", mapConfig),
 		startTacticalMap(f, b.wm, vm, mapBC, "b", mapConfig),
 	}
 	injectMalformedIPC(f, maps[0])
 
-	analyze(t, f, vm, analyzerBC, camera, maps[0].ipc, "observer-a", 59.95)
-	first, _ := f.nextTarget(tacticalTargetID, acceptanceWait, nil)
-	if first.Probability < 0.74 || first.Probability > 0.81 {
-		t.Fatalf("expected one observation at confidence about 0.798, got %+v", first)
+	// Both operators of team blue see the same red player; Target Service merges the evidence.
+	analyze(t, f, vm, analyzerBC, maps[0].ipc, "observer-a", "red", 59.95, 1)
+	first, _ := f.nextTarget("", acceptanceWait, func(v wireTarget) bool { return strings.HasPrefix(v.TargetID, "observer-a:") })
+	confidence := fakeVisionConfidence()
+	if first.Team != "red" || first.Probability < confidence-0.03 || first.Probability > confidence+1e-6 {
+		t.Fatalf("expected one red observation at confidence about %.3f, got %+v", confidence, first)
 	}
+	id := first.TargetID
 	waitTacticalFrame(f, maps[0], "first Target in Map A", func(frames [][]mapCircle) bool {
 		return markerFollowsLocal(frames, first)
 	})
 
-	analyze(t, f, vm, analyzerBC, camera, maps[1].ipc, "observer-b", 59.950005)
-	second, _ := f.nextTarget(tacticalTargetID, acceptanceWait, func(v wireTarget) bool {
+	analyze(t, f, vm, analyzerBC, maps[1].ipc, "observer-b", "red", 59.950005, 1)
+	second, _ := f.nextTarget(id, acceptanceWait, func(v wireTarget) bool {
 		return v.LastSeenAt > first.LastSeenAt && v.Probability > first.Probability+0.1
 	})
 	for _, c := range maps {
@@ -109,7 +110,7 @@ func TestTacticalE2E(t *testing.T) {
 		t.Fatal("the second observer did not increase marker opacity")
 	}
 
-	decayed, _ := f.nextTarget(tacticalTargetID, acceptanceWait, func(v wireTarget) bool {
+	decayed, _ := f.nextTarget(id, acceptanceWait, func(v wireTarget) bool {
 		return v.LastSeenAt == second.LastSeenAt && alpha(v.Probability) < alpha(second.Probability)
 	})
 	for _, c := range maps {
@@ -117,14 +118,14 @@ func TestTacticalE2E(t *testing.T) {
 			return hasMarker(frames, decayed)
 		})
 	}
-	t.Logf("shared Target %s on both .tc Maps: %.4f -> %.4f -> %.4f", tacticalTargetID, first.Probability, second.Probability, decayed.Probability)
+	t.Logf("shared Target %s on both .tc Maps: %.4f -> %.4f -> %.4f", id, first.Probability, second.Probability, decayed.Probability)
 
 	// Freeze writes before comparing DBMS contents across the DBMS-only restart.
 	stopTacticalProcess(t, target)
-	before := tacticalRows(f)
+	before := tacticalRows(f, id)
 	stopTacticalProcess(t, db)
 	startTacticalDBMS(f, b.dbms, data)
-	after := tacticalRows(f)
+	after := tacticalRows(f, id)
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("DBMS restart changed rows: before=%v, after=%v", before, after)
 	}
@@ -231,16 +232,56 @@ func injectMalformedIPC(f *acceptanceFixture, client tacticalClient) {
 	waitTacticalLog(f, client.mapVM, "runtime.ipc_poll: IPC invalid JSON")
 }
 
-func analyze(t *testing.T, f *acceptanceFixture, vm, bytecode, camera, ipc, observer string, latitude float64) {
+// useFakeVision lets the Analyzer obtain the AI `present` result that FR-2 requires before it
+// publishes, from the deterministic helper of tests/vision instead of OpenRouter. The helper
+// reports one person of the given bracelet color.
+func useFakeVision(t *testing.T, f *acceptanceFixture, color string) {
 	t.Helper()
+	root, err := repositoryRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile(filepath.Join(root, "tests/vision/fake_helper.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := filepath.Join(f.dir, "vision-helper")
+	if err := os.WriteFile(helper, source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENROUTER_API_KEY", "")
+	if err := os.Unsetenv("OPENROUTER_API_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TACOS_VISION_HELPER", helper)
+	t.Setenv("TACOS_VISION_IMAGE", filepath.Join(f.dir, "consented-fixture.png"))
+	t.Setenv("TACOS_VISION_ALLOW_UPLOAD", "1")
+	t.Setenv("TACOS_TEST_VISION_STARTED", filepath.Join(f.dir, "vision.pid"))
+	t.Setenv("TACOS_TEST_VISION_MODE", "present")
+	t.Setenv("TACOS_TEST_VISION_COLOR", color)
+}
+
+// fakeVisionConfidence is the Analyzer confidence for the fake helper's box {x 0.1, w 0.3,
+// h 0.4} (spec/analyzer-observation.md): a 1.7 m person seen by a 70° 16:9 camera.
+func fakeVisionConfidence() float64 {
+	tanHalfHFOV := math.Tan(35 * math.Pi / 180)
+	angle := math.Atan((2*0.1 + 0.3 - 1) * tanHalfHFOV)
+	distance := 1.7 / (2 * 0.4 * tanHalfHFOV * 9 / 16) / math.Cos(angle)
+	return 0.9 / (1 + distance/25)
+}
+
+// analyze runs one Analyzer for `cycles` frames, one Observation each, about a second apart.
+func analyze(t *testing.T, f *acceptanceFixture, vm, bytecode, ipc, observer, color string, latitude float64, cycles int) {
+	t.Helper()
+	useFakeVision(t, f, color)
 	cfg := map[string]any{
-		"ipcSocket": ipc, "cameraHelper": camera, "cameraFakeMode": "two",
-		"position": map[string]float64{"latitude": latitude, "longitude": 30.311}, "heading": 0,
-		"app": map[string]string{"observerId": observer},
+		"ipcSocket": ipc,
+		"position":  map[string]float64{"latitude": latitude, "longitude": 30.311}, "heading": 0,
+		"app": map[string]any{"observerId": observer, "cycles": cycles},
 	}
 	p := startTacticalProcess(f, "Analyzer "+observer, vm, bytecode, "--config", configFile(f, observer, cfg))
-	if err := p.wait(f.ctx); err != nil || !strings.Contains(p.logs.String(), "analyzer-sent 2\n") {
-		t.Fatalf("Analyzer %s did not send both detections: %v\n%s", observer, err, p.logs.String())
+	if err := p.wait(f.ctx); err != nil || strings.Count(p.logs.String(), "analyzer-sent 1\n") != cycles {
+		t.Fatalf("Analyzer %s did not send %d Observations: %v\n%s", observer, cycles, err, p.logs.String())
 	}
 }
 
@@ -303,7 +344,7 @@ func hasMarker(frames [][]mapCircle, target wireTarget) bool {
 func markerFollowsLocal(frames [][]mapCircle, target wireTarget) bool {
 	network := targetCircle(target)
 	local := network
-	local.Color.A = alpha(0.9 / (1 + 3.2/25))
+	local.Color.A = alpha(fakeVisionConfidence())
 	seenLocal := false
 	for _, frame := range frames {
 		ring := mapCircle{X: network.X, Y: network.Y, Radius: 13, Color: backend.Color{R: 52, G: 124, B: 170, A: 255}}
@@ -344,11 +385,11 @@ func retainedOfflineFrame(frames [][]mapCircle) bool {
 	return false
 }
 
-func tacticalRows(f *acceptanceFixture) [][]json.RawMessage {
+func tacticalRows(f *acceptanceFixture, id string) [][]json.RawMessage {
 	f.t.Helper()
-	observations, err := queryDBMS(f.db, `SELECT observer_id, latitude, longitude, confidence, timestamp FROM observations WHERE target_id = '17';`)
+	observations, err := queryDBMS(f.db, `SELECT observer_id, team, latitude, longitude, confidence, timestamp FROM observations WHERE target_id = '`+id+`';`)
 	if err != nil || !observations.OK || len(observations.Rows) != 2 ||
-		len(observations.Rows[0]) != 5 || len(observations.Rows[1]) != 5 {
+		len(observations.Rows[0]) != 6 || len(observations.Rows[1]) != 6 {
 		f.t.Fatalf("DBMS must hold the two independent observations: %s (%v)", observations.Rows, err)
 	}
 	sort.Slice(observations.Rows, func(i, j int) bool {
@@ -357,9 +398,9 @@ func tacticalRows(f *acceptanceFixture) [][]json.RawMessage {
 	if string(observations.Rows[0][0]) != `"observer-a"` || string(observations.Rows[1][0]) != `"observer-b"` {
 		f.t.Fatalf("DBMS observer IDs differ from the launched clients: %s", observations.Rows)
 	}
-	target, err := queryDBMS(f.db, `SELECT target_id, latitude, longitude, probability, last_seen_at FROM targets WHERE target_id = '17';`)
-	if err != nil || !target.OK || len(target.Rows) != 1 || len(target.Rows[0]) != 5 ||
-		string(target.Rows[0][4]) != string(observations.Rows[1][4]) {
+	target, err := queryDBMS(f.db, `SELECT target_id, team, latitude, longitude, probability, last_seen_at FROM targets WHERE target_id = '`+id+`';`)
+	if err != nil || !target.OK || len(target.Rows) != 1 || len(target.Rows[0]) != 6 ||
+		string(target.Rows[0][1]) != `"red"` || string(target.Rows[0][5]) != string(observations.Rows[1][5]) {
 		f.t.Fatalf("DBMS must hold one Target updated by the second observer: %s (%v)", target.Rows, err)
 	}
 	return append(observations.Rows, target.Rows...)

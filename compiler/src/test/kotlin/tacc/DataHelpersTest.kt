@@ -22,12 +22,12 @@ class DataHelpersTest {
     // ---- Positive ----
 
     private val observationFragment = """
-        fun observation(targetId: String, observerId: String, latitude: Float, longitude: Float,
+        fun observation(observerId: String, team: String, latitude: Float, longitude: Float,
                         confidence: Float, timestamp: Int): String {
-            let result = "{\"targetId\":";
-            result = text.concat(result, json.quote(targetId));
-            result = text.concat(result, ",\"observerId\":");
+            let result = "{\"observerId\":";
             result = text.concat(result, json.quote(observerId));
+            result = text.concat(result, ",\"team\":");
+            result = text.concat(result, json.quote(team));
             result = text.concat(result, ",\"latitude\":");
             result = text.concat(result, text.fromFloat(latitude));
             result = text.concat(result, ",\"longitude\":");
@@ -40,16 +40,14 @@ class DataHelpersTest {
         }
 
         fun main() {
-            const detections = camera.detectMarkers();
-            let index = 0;
-            while (index < json.arrayLength(detections)) {
-                const detection = json.arrayObject(detections, index);
-                const id = json.getInt(detection, "id");
-                const distance = json.getFloat(detection, "distance");
-                runtime.log(observation(text.fromInt(id), "device-1", distance / 6371000.0, 0.0,
+            const reply = vision.recognize();
+            const bbox = vision.bbox(reply);
+            if (bbox != "") {
+                const distance = 1.7 / (json.getFloat(bbox, "h") * 0.79);
+                runtime.log(observation("device-1", vision.teamColor(reply), distance / 6371000.0, 0.0,
                     0.9 / (1.0 + distance / 25.0), 1800000000100));
-                index = index + 1;
             }
+            time.sleep(1000);
         }
     """.trimIndent()
 
@@ -62,8 +60,8 @@ class DataHelpersTest {
             .toSet()
         assertEquals(
             setOf(
-                "camera.detectMarkers, 0", "json.arrayLength, 1", "json.arrayObject, 2",
-                "json.getInt, 2", "json.getFloat, 2", "json.quote, 1", "text.concat, 2",
+                "vision.recognize, 0", "vision.bbox, 1", "vision.teamColor, 1", "time.sleep, 1",
+                "json.getFloat, 2", "json.quote, 1", "text.concat, 2",
                 "text.fromInt, 1", "text.fromFloat, 1", "runtime.log, 1",
             ),
             calls,
@@ -71,18 +69,20 @@ class DataHelpersTest {
     }
 
     @Test
-    fun targetFragmentExtractsFiveFields() {
+    fun targetFragmentExtractsSixFields() {
         val bytes = compile(
             """
             fun main() {
-                const payload = "{\"targetId\":\"17\",\"latitude\":59.9505,\"longitude\":30.311,\"probability\":0.85,\"lastSeenAt\":1800000000100}";
+                const payload = "{\"targetId\":\"phone-A:1800000000100\",\"team\":\"red\",\"latitude\":59.9505,\"longitude\":30.311,\"probability\":0.85,\"lastSeenAt\":1800000000100}";
                 const targetId: String = json.getString(payload, "targetId");
+                const team: String = json.getString(payload, "team");
                 const latitude: Float = json.getFloat(payload, "latitude");
                 const longitude: Float = json.getFloat(payload, "longitude");
                 const probability: Float = json.getFloat(payload, "probability");
                 const lastSeenAt: Int = json.getInt(payload, "lastSeenAt");
                 const x = (longitude - 30.308) / (30.314 - 30.308) * 960.0;
                 runtime.log(text.concat(targetId, text.fromFloat(x)));
+                runtime.log(team);
                 runtime.log(text.fromInt(lastSeenAt));
                 if (probability > 0.5) { runtime.log(text.fromFloat(latitude)); }
             }
@@ -116,7 +116,7 @@ class DataHelpersTest {
     @Test
     fun recoverableValidationCompilesWithExistingAbi() {
         val module = Module.read(compile(inMain("""
-            const payload = "{\"targetId\":\"17\",\"latitude\":0,\"longitude\":0,\"probability\":0.9,\"lastSeenAt\":1}";
+            const payload = "{\"targetId\":\"phone-A:1\",\"team\":\"blue\",\"latitude\":0,\"longitude\":0,\"probability\":0.9,\"lastSeenAt\":1}";
             if (json.validateTarget(payload) == 1) { runtime.log("good"); }
             if (json.validateObservation(payload, 0) == 0) { runtime.log("not observation"); }
         """.trimIndent())))
@@ -133,12 +133,26 @@ class DataHelpersTest {
     fun configuredRuntimeCallsCompileWithExistingAbi() {
         val module = Module.read(compile(inMain("""
             const config: String = runtime.launchConfig();
+            const update: String = runtime.pollHostUpdate();
+            const sent: Int = runtime.sendHostAction("settings");
+            const queued: Int = runtime.sendHostActionWait("settings", 30);
+            const enabled: Int = window.enablePointerEvents();
+            const editing: Int = window.setTextInput(true);
             const status: Int = runtime.ipc_poll(25);
             if (status == 1) { runtime.log(runtime.ipc_message()); }
             runtime.log(config);
         """.trimIndent())))
         val calls = module.functions.flatMap { fn -> disassemble(module, fn.name) }
         assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.launchConfig, 0") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.pollHostUpdate, 0") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.sendHostAction, 1") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.sendHostActionWait, 2") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME window.enablePointerEvents, 0") })
+        assertTrue(calls.any { it.contains("CALL_RUNTIME window.setTextInput, 1") })
+        rejects(inMain("window.setTextInput(1);"),
+            "argument 1 of 'window.setTextInput' must be Bool, found Int")
+        rejects(inMain("runtime.sendHostAction(1);"),
+            "argument 1 of 'runtime.sendHostAction' must be String, found Int")
         assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.ipc_poll, 1") })
         assertTrue(calls.any { it.contains("CALL_RUNTIME runtime.ipc_message, 0") })
         rejects(inMain("runtime.ipc_poll(1.0);"),
@@ -153,11 +167,13 @@ class DataHelpersTest {
     fun wrongArityIsRejected() {
         rejects(inMain("let n = json.arrayLength();"), "'json.arrayLength' expects 1 argument(s), found 0")
         rejects(inMain("let s = text.concat(\"a\");"), "'text.concat' expects 2 argument(s), found 1")
-        rejects(inMain("let s = camera.detectMarkers(1);"), "'camera.detectMarkers' expects 0 argument(s), found 1")
+        rejects(inMain("let s = vision.bbox();"), "'vision.bbox' expects 1 argument(s), found 0")
+        rejects(inMain("let n = time.sleep(1.0);"), "argument 1 of 'time.sleep' must be Int, found Float")
     }
 
     @Test
     fun wrongArgumentTypesAreRejected() {
+        rejects(inMain("let s = json.hasKey(\"{}\", 1);"), "argument 2 of 'json.hasKey' must be String, found Int")
         rejects(inMain("let s = json.arrayObject(\"[]\", 0.0);"), "argument 2 of 'json.arrayObject' must be Int, found Float")
         rejects(inMain("let s = json.getInt(\"{}\", 1);"), "argument 2 of 'json.getInt' must be String, found Int")
         rejects(inMain("let s = text.fromFloat(1);"), "argument 1 of 'text.fromFloat' must be Float, found Int")
@@ -167,6 +183,7 @@ class DataHelpersTest {
 
     @Test
     fun resultTypesAreStatic() {
+        rejects(inMain("let x: Int = json.hasKey(\"{}\", \"k\");"), "cannot initialize 'x' of type Int with a value of type Bool")
         rejects(inMain("let x: Int = json.getFloat(\"{}\", \"k\");"), "cannot initialize 'x' of type Int with a value of type Float")
         rejects(
             inMain("let x = json.getFloat(\"{}\", \"k\") + 1;"),

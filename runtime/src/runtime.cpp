@@ -3,7 +3,7 @@
 #include "device_state.hpp"
 #include "data_helpers.hpp"
 #include "window_manager_client.hpp"
-#include "camera_detector_client.hpp"
+#include "camera_preview.hpp"
 #include "vision_client.hpp"
 
 #include <ostream>
@@ -17,6 +17,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <chrono>
+#include <thread>
 #include <poll.h>
 #include <algorithm>
 #include <cmath>
@@ -160,8 +161,8 @@ void validate_observation(const std::string& text) {
 
     const char* required[] = {
         "type",
-        "targetId",
         "observerId",
+        "team",
         "latitude",
         "longitude",
         "confidence",
@@ -181,27 +182,17 @@ void validate_observation(const std::string& text) {
         throw RuntimeError("IPC invalid message type");
     }
 
-    if (!message["targetId"].is_string()) {
-        throw RuntimeError("IPC invalid targetId");
-    }
-
-    const auto target_id =
-        message["targetId"].get<std::string>();
-
-    if (target_id.empty() ||
-        !std::all_of(
-            target_id.begin(),
-            target_id.end(),
-            [](unsigned char c) {
-                return c >= '0' && c <= '9';
-            }
-        )) {
-        throw RuntimeError("IPC invalid targetId");
-    }
-
+    // spec/data-model.md: a nonempty observerId of at most 64 UTF-8 bytes.
     if (!message["observerId"].is_string() ||
-        message["observerId"].get<std::string>().empty()) {
+        message["observerId"].get<std::string>().empty() ||
+        message["observerId"].get<std::string>().size() > 64) {
         throw RuntimeError("IPC invalid observerId");
+    }
+
+    const auto& team = message["team"];
+    if (!team.is_string() ||
+        (team != "red" && team != "blue" && team != "unknown")) {
+        throw RuntimeError("IPC invalid team");
     }
 
     auto valid_number = [&](const char* field,
@@ -307,8 +298,86 @@ Value runtime_log(
         );
     }
 
-    output << args[0].string_value << '\n';
+    // Flush each line: a piped log (`./start-map | tee`) must not lag behind events (#195).
+    output << args[0].string_value << '\n' << std::flush;
     return Value::int_value_of(0);
+}
+
+void require_host_channel(const char* function) {
+    sockaddr_storage address{};
+    socklen_t address_size = sizeof(address);
+    int type = 0;
+    socklen_t type_size = sizeof(type);
+    if (::getsockname(STDIN_FILENO, reinterpret_cast<sockaddr*>(&address), &address_size) != 0 ||
+        address.ss_family != AF_UNIX ||
+        ::getsockopt(STDIN_FILENO, SOL_SOCKET, SO_TYPE, &type, &type_size) != 0 ||
+        type != SOCK_SEQPACKET) {
+        throw RuntimeError(std::string(function) + " needs a Unix SOCK_SEQPACKET socket on stdin");
+    }
+}
+
+Value poll_host_update(Runtime&, std::ostream&, const std::vector<Value>&) {
+    require_host_channel("runtime.pollHostUpdate");
+
+    // Linux MSG_TRUNC returns the full packet size even when the buffer is smaller.
+    char buffer[8192];
+    ssize_t size;
+    do {
+        size = ::recv(STDIN_FILENO, buffer, sizeof(buffer), MSG_DONTWAIT | MSG_TRUNC);
+    } while (size < 0 && errno == EINTR);
+    if (size < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return Value::string_value_of("");
+        throw RuntimeError(std::string("runtime.pollHostUpdate: ") + std::strerror(errno));
+    }
+    if (size == 0) throw RuntimeError("runtime.pollHostUpdate: closed peer or empty packet");
+    if (size > static_cast<ssize_t>(sizeof(buffer))) {
+        throw RuntimeError("runtime.pollHostUpdate: packet exceeds 8192 bytes");
+    }
+    std::string packet(buffer, static_cast<std::size_t>(size));
+    if (packet.find('\0') != std::string::npos || !nlohmann::json::accept(packet)) {
+        throw RuntimeError("runtime.pollHostUpdate expects a UTF-8 JSON packet");
+    }
+    return Value::string_value_of(std::move(packet));
+}
+
+Value send_host_action(Runtime&, std::ostream&, const std::vector<Value>& args) {
+    const auto& action = args[0].string_value;
+    int timeout_ms = 0;
+    if (args.size() == 2) {
+        if (args[1].kind != ValueKind::Int || args[1].int_value < 0 || args[1].int_value > 1000)
+            throw RuntimeError("runtime.sendHostActionWait expects timeout in [0, 1000] ms");
+        timeout_ms = static_cast<int>(args[1].int_value);
+    }
+    if (args[0].kind != ValueKind::String || action.empty() || action.size() > 8192 ||
+        std::any_of(action.begin(), action.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) {
+        throw RuntimeError("runtime.sendHostAction expects 1 to 8192 bytes without control characters");
+    }
+    try {
+        // The strict JSON serializer validates UTF-8. The wire packet is raw text.
+        static_cast<void>(nlohmann::json(action).dump());
+    } catch (const nlohmann::json::type_error&) {
+        throw RuntimeError("runtime.sendHostAction expects a UTF-8 action");
+    }
+    require_host_channel("runtime.sendHostAction");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        const auto sent = ::send(STDIN_FILENO, action.data(), action.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (sent >= 0) {
+            if (static_cast<std::size_t>(sent) != action.size())
+                throw RuntimeError("runtime.sendHostAction: incomplete packet");
+            return Value::int_value_of(1);
+        }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK)
+            throw RuntimeError(std::string("runtime.sendHostAction: ") + std::strerror(errno));
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) return Value::int_value_of(0);
+        pollfd socket{STDIN_FILENO, POLLOUT, 0};
+        const auto result = ::poll(&socket, 1, static_cast<int>(left.count()));
+        if (result == 0) return Value::int_value_of(0);
+        if (result < 0 && errno != EINTR)
+            throw RuntimeError(std::string("runtime.sendHostActionWait: ") + std::strerror(errno));
+    }
 }
 
 Value window_create(Runtime &runtime, std::ostream &,
@@ -342,8 +411,11 @@ Value window_show(Runtime &runtime, std::ostream &,
 Value window_close(Runtime &runtime, std::ostream &,
                    const std::vector<Value> &) {
   if (runtime.is_wm_window_open()) {
-    detail::send_window_manager_command(runtime.wm_socket_path(), "CLOSE",
-                                        "map");
+    try {
+      detail::send_window_manager_command(runtime.wm_socket_path(), "CLOSE", "map");
+    } catch (const detail::WmMissingWindow&) {
+      if (!runtime.wm_close_received(100)) throw;
+    }
   }
 
   runtime.disconnect_wm_events();
@@ -464,14 +536,6 @@ Value window_poll_event_handler(Runtime &runtime, std::ostream &,
       runtime.window_poll_event(static_cast<int>(args[0].int_value)));
 }
 
-Value camera_detect_markers_handler(
-    Runtime& runtime,
-    std::ostream&,
-    const std::vector<Value>&
-) {
-    return Value::string_value_of(runtime.camera_detect_markers());
-}
-
 Value ipc_listen_handler(
     Runtime& runtime,
     std::ostream&,
@@ -539,12 +603,20 @@ const Runtime::FunctionEntry* Runtime::find_function(const std::string& name) {
     using Kind = ValueKind;
     static const std::unordered_map<std::string, FunctionEntry> table = {
         {"runtime.log", {1, &runtime_log}},
+        {"runtime.pollHostUpdate", {0, &poll_host_update}},
+        {"runtime.sendHostAction", {1, &send_host_action}},
+        {"runtime.sendHostActionWait", {2, &send_host_action}},
         {"runtime.launchConfig", {0, [](Runtime& runtime, std::ostream&, const std::vector<Value>&) {
             return Value::string_value_of(runtime.launch_config_);
         }}},
-        {"camera.detectMarkers", {0, &camera_detect_markers_handler}},
+        {"camera.preview", {0, [](Runtime& runtime, std::ostream&, const std::vector<Value>&) {
+            return Value::int_value_of(detail::camera_preview(runtime, runtime.preview_source_));
+        }}},
         {"vision.recognize", {0, [](Runtime&, std::ostream&, const std::vector<Value>&) {
             return Value::string_value_of(detail::vision_recognize());
+        }}},
+        {"vision.error", {0, [](Runtime&, std::ostream&, const std::vector<Value>&) {
+            return Value::string_value_of(detail::vision_error());
         }}},
         {"vision.status", {1, [](Runtime&, std::ostream&, const std::vector<Value>& args) {
             if (args[0].kind != ValueKind::String) {
@@ -552,12 +624,39 @@ const Runtime::FunctionEntry* Runtime::find_function(const std::string& name) {
             }
             return Value::string_value_of(detail::vision_status(args[0].string_value));
         }}},
+        {"vision.teamColor", {1, [](Runtime&, std::ostream&, const std::vector<Value>& args) {
+            if (args[0].kind != ValueKind::String) {
+                throw RuntimeError("vision.teamColor: argument must be a String");
+            }
+            return Value::string_value_of(detail::vision_team_color(args[0].string_value));
+        }}},
+        {"vision.bbox", {1, [](Runtime&, std::ostream&, const std::vector<Value>& args) {
+            if (args[0].kind != ValueKind::String) {
+                throw RuntimeError("vision.bbox: argument must be a String");
+            }
+            return Value::string_value_of(detail::vision_bbox(args[0].string_value));
+        }}},
         {"window.create", {3, &window_create}},
         {"window.beginFrame", {4, &window_begin_frame}},
         {"window.drawImage", {5, &window_draw_image}},
         {"window.drawCircle", {7, &window_draw_circle}},
         {"window.present", {0, &window_present}},
         {"window.pollEvent", {1, &window_poll_event_handler}},
+        {"window.enablePointerEvents", {0, [](Runtime& runtime, std::ostream&, const std::vector<Value>&) {
+            detail::send_window_manager_command(runtime.wm_socket_path_, "ENABLE_POINTER_EVENTS", "map");
+            runtime.wm_pointer_events_ = true;
+            return Value::int_value_of(0);
+        }}},
+        {"window.setTextInput", {1, [](Runtime& runtime, std::ostream&, const std::vector<Value>& args) {
+            if (args[0].kind != ValueKind::Int || (args[0].int_value != 0 && args[0].int_value != 1)) {
+                throw RuntimeError("window.setTextInput expects a Bool");
+            }
+            const bool enabled = args[0].int_value != 0;
+            detail::send_window_manager_request(runtime.wm_socket_path_,
+                {{"command", "SET_TEXT_INPUT"}, {"window_id", "map"}, {"enabled", enabled}});
+            runtime.wm_text_input_ = enabled;
+            return Value::int_value_of(0);
+        }}},
         {"window.show", {0, &window_show}},
         {"window.close", {0, &window_close}},
         {"window.quit", {0, &window_quit}},
@@ -617,8 +716,16 @@ const Runtime::FunctionEntry* Runtime::find_function(const std::string& name) {
         {"time.nowMs", {0, [](Runtime& runtime, std::ostream&, const std::vector<Value>&) {
             return Value::int_value_of(runtime.device_->now_ms());
         }}},
+        {"time.sleep", {1, [](Runtime&, std::ostream&, const std::vector<Value>& args) {
+            if (args[0].kind != ValueKind::Int || args[0].int_value < 0 || args[0].int_value > 60000) {
+                throw RuntimeError("time.sleep: duration must be an Int from 0 to 60000 ms");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(args[0].int_value));
+            return Value::int_value_of(0);
+        }}},
         {"json.arrayLength", {1, &detail::json_array_length}},
         {"json.arrayObject", {2, &detail::json_array_object}},
+        {"json.hasKey", {2, &detail::json_has_key}},
         {"json.getInt", {2, &detail::json_get_int}},
         {"json.getFloat", {2, &detail::json_get_float}},
         {"json.getString", {2, &detail::json_get_string}},
@@ -659,7 +766,7 @@ Runtime::Runtime(
     : output_(output),
       wm_socket_path_(std::move(wm_socket_path)),
       ipc_socket_path_(std::move(ipc_socket_path)),
-      camera_(std::make_unique<detail::CameraDetectorClient>(std::move(camera_options))),
+      preview_source_(std::move(camera_options.preview_source)),
       broker_(std::make_unique<detail::BrokerClient>()),
       device_(std::make_unique<detail::DeviceState>(std::move(device_options))) {}
 
@@ -674,7 +781,6 @@ Runtime::~Runtime() {
   }
 
   disconnect_wm_events();
-  camera_.reset();
 
   if (ipc_connection_fd_ != -1) {
     ::close(ipc_connection_fd_);
@@ -720,17 +826,17 @@ Value Runtime::call(
     } catch (const detail::WmMissingWindow&) {
         const bool updating_window = name == "window.beginFrame" || name == "window.drawImage" ||
                                      name == "window.drawCircle" || name == "window.present" ||
-                                     name == "window.show";
+                                     name == "window.show" || name == "window.enablePointerEvents" ||
+                                     name == "window.setTextInput";
         if (!updating_window) {
             throw;
         }
         // WM sends the native-close event before rejecting the next draw.
         // Preserve that event for the application's normal poll.
         if (!wm_close_pending_) {
-            if (!wm_window_open_ || window_poll_event(0) != "window_close") {
+            if (!wm_window_open_ || !wm_close_received(0)) {
                 throw;
             }
-            wm_close_pending_ = true;
         }
         return Value::int_value_of(0);
     }
@@ -827,12 +933,64 @@ std::string Runtime::window_poll_event(int timeout_ms) {
     return "window_close";
   }
 
+  const bool gesture = !wm_text_input_ && (name == "pointer_wheel" || name == "pointer_drag");
+  if (wm_pointer_events_ && window_id == "map" && (name == "pointer_click" || gesture)) {
+    const auto integer = [&](const char* field) {
+      const auto value = event.find(field);
+      if (value == event.end() || !value->is_number_integer() ||
+          (value->is_number_unsigned() && value->get<std::uint64_t>() >
+              static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))) {
+        throw RuntimeError("invalid WM " + name + " field: " + field);
+      }
+      return value->get<std::int64_t>();
+    };
+    const auto x = integer("x"), y = integer("y");
+    if (x < 0 || y < 0) throw RuntimeError("invalid WM " + name + " coordinates");
+    nlohmann::json result = {{"event", name}, {"x", x}, {"y", y}};
+    if (gesture) {
+      const auto dy = integer("dy");
+      if (name == "pointer_wheel" && dy != 1 && dy != -1) {
+        throw RuntimeError("invalid WM pointer_wheel step");
+      }
+      result["dy"] = dy;
+      if (name == "pointer_drag") result["dx"] = integer("dx");
+    }
+    return result.dump();
+  }
+
+  if (wm_text_input_ && window_id == "map" && (name == "text_input" || name == "key_press")) {
+    const char* field = name == "text_input" ? "text" : "key";
+    const auto value = event.find(field);
+    if (value == event.end() || !value->is_string()) throw RuntimeError("invalid WM editing event");
+    const auto& text = value->get_ref<const std::string&>();
+    if (text.empty() || text.size() > 2048 ||
+        std::any_of(text.begin(), text.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) {
+      throw RuntimeError("invalid WM editing event value");
+    }
+    return nlohmann::json({{"event", name}, {field, text}}).dump();
+  }
+
   return "";
 }
 
-void Runtime::mark_wm_window_open() { wm_window_open_ = true; }
+void Runtime::mark_wm_window_open() {
+    wm_window_open_ = true;
+    wm_pointer_events_ = false;
+    wm_text_input_ = false;
+}
 
 bool Runtime::is_wm_window_open() const { return wm_window_open_; }
+
+bool Runtime::wm_close_received(int timeout_ms) {
+    if (wm_close_pending_) return true;
+    // Input events queued just before close or preview acquisition can precede
+    // window_close on the same event stream.
+    auto event = window_poll_event(timeout_ms);
+    while (!event.empty() && event != "window_close") event = window_poll_event(0);
+    if (event != "window_close") return false;
+    wm_close_pending_ = true; // Preserve the close notification for the application.
+    return true;
+}
 
 void Runtime::disconnect_wm_events() {
   if (wm_event_fd_ != -1) {
@@ -843,16 +1001,14 @@ void Runtime::disconnect_wm_events() {
   wm_event_buffer_.clear();
   wm_window_open_ = false;
   wm_close_pending_ = false;
+  wm_pointer_events_ = false;
+  wm_text_input_ = false;
 }
 
 const std::string& Runtime::ipc_socket_path() const {
     return ipc_socket_path_;
 }
 
-
-std::string Runtime::camera_detect_markers() {
-    return camera_->detect_markers();
-}
 
 void Runtime::ipc_listen() {
     if (ipc_listen_fd_ != -1) {

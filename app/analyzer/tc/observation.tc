@@ -1,12 +1,15 @@
-// First Analyzer calculation on .tc (#138), following spec/analyzer-observation.md (#98).
+// Analyzer on .tc (#98, #138, #187), following spec/analyzer-observation.md.
 // Requires Float in Compiler #107 and VM #108 (both in main).
 //
-// The program computes the target position and the local confidence from the device pose
-// and one detection, validates the input and checks the results against the shared vectors
-// in spec/analyzer-observation-vectors.json.
+// The AI vision result confirms one person in the camera image, gives the box of that person
+// and the color of the team band. The program derives the angle and the distance of the person
+// from the box, computes the target position and the local confidence from the device pose,
+// validates the input and checks the results against the shared vectors in
+// spec/analyzer-observation-vectors.json.
 //
-// The same file now assembles and sends calculated Observations over Runtime IPC.
-// A configured launch uses the existing Runtime device and detector providers.
+// A configured launch runs the loop: device pose, AI recognition, Observation, IPC delivery,
+// with cycles at least one second apart. An Observation is published only after an AI
+// `present` result (FR-2) and carries the team of the band color (FR-6).
 
 // ---- Constants of spec/analyzer-observation.md ----
 
@@ -22,8 +25,18 @@ fun maxAbsLatitude(): Float {
     return 80.0;
 }
 
-fun maxAbsRelativeAngle(): Float {
-    return 90.0;
+// tan(CAMERA_HFOV_DEG / 2) for the horizontal field of view of 70 degrees.
+fun tanHalfHfov(): Float {
+    return 0.7002075382097097;
+}
+
+// The still image is 16:9, so the vertical half-angle tangent is 9/16 of the horizontal one.
+fun tanHalfVfov(): Float {
+    return tanHalfHfov() * 9.0 / 16.0;
+}
+
+fun personHeightM(): Float {
+    return 1.7;
 }
 
 fun confidenceMax(): Float {
@@ -34,11 +47,21 @@ fun confidenceDistanceScaleM(): Float {
     return 25.0;
 }
 
+// Four seconds keep the free vision model under its 20 requests a minute (#191).
+fun cycleIntervalMs(): Int {
+    return 4000;
+}
+
+// Default period of the `analyzer-stats` summary (#194).
+fun statsIntervalMs(): Int {
+    return 60000;
+}
+
 fun pi(): Float {
     return 3.141592653589793;
 }
 
-// ---- sin and cos: the language and the Runtime have no trigonometry ----
+// ---- sin, cos and atan: the language and the Runtime have no trigonometry ----
 
 // Maclaurin series, valid and accurate to about 1e-16 for |x| <= pi / 2 (12 terms).
 fun sinSeries(x: Float): Float {
@@ -77,6 +100,38 @@ fun sinDeg(degrees: Float): Float {
 
 fun cosDeg(degrees: Float): Float {
     return sinDeg(90.0 + degrees);
+}
+
+// Arctangent in degrees by its Maclaurin series (61 terms). Accurate to about 1e-15 for
+// |t| <= tanHalfHfov(), which covers every point of the image.
+fun atanDeg(t: Float): Float {
+    const t2: Float = t * t;
+    let term: Float = t;
+    let sum: Float = t;
+    let n: Float = 1.0;
+    let i: Int = 0;
+    while (i < 60) {
+        term = -term * t2;
+        n = n + 2.0;
+        sum = sum + term / n;
+        i = i + 1;
+    }
+    return radiansToDegrees(sum);
+}
+
+// ---- Position in the image ----
+// A pinhole camera held level. The box is in normalized image coordinates: x and w across,
+// h down. Its vertical position is not used.
+
+// Degrees from the center of the frame, positive to the right.
+fun boxAngle(x: Float, w: Float): Float {
+    return atanDeg((2.0 * x + w - 1.0) * tanHalfHfov());
+}
+
+// Meters from the camera: the box height is a whole person of PERSON_HEIGHT_M.
+fun boxDistance(x: Float, w: Float, h: Float): Float {
+    const depth: Float = personHeightM() / (2.0 * h * tanHalfVfov());
+    return depth / cosDeg(boxAngle(x, w));
 }
 
 // ---- Calculation ----
@@ -119,8 +174,8 @@ fun localConfidence(distance: Float): Float {
 // ---- Validation ----
 // Reason codes label the test vectors; they are not a wire value.
 //   0 valid
-//   1 INVALID_POSITION   2 INVALID_HEADING   3 INVALID_ID
-//   4 INVALID_ANGLE      5 INVALID_DISTANCE  6 INVALID_RESULT
+//   1 INVALID_POSITION   2 INVALID_HEADING    3 NOT_CONFIRMED
+//   4 NO_BOX             5 INVALID_DISTANCE   6 INVALID_RESULT
 // Conditions are written in the positive form (`x >= low`, then `x <= high`), so a value that
 // is not a number fails them instead of slipping through.
 
@@ -150,24 +205,6 @@ fun headingStatus(available: Bool, heading: Float): Int {
     return 2;
 }
 
-fun idStatus(id: Int): Int {
-    if (id >= 0) {
-        if (id <= 71) {
-            return 0;
-        }
-    }
-    return 3;
-}
-
-fun angleStatus(relativeAngle: Float): Int {
-    if (relativeAngle > -maxAbsRelativeAngle()) {
-        if (relativeAngle < maxAbsRelativeAngle()) {
-            return 0;
-        }
-    }
-    return 4;
-}
-
 fun distanceStatus(distance: Float): Int {
     if (distance > 0.0) {
         if (distance <= maxRangeM()) {
@@ -186,11 +223,12 @@ fun resultStatus(longitude: Float): Int {
     return 6;
 }
 
-// The first failed rule wins: the device state applies to the whole result, then the detection
-// rules, then the calculated longitude. 0 means the detection produces an Observation.
+// The first failed rule wins: the device pose, then the AI decision, then the box and the
+// calculated result. `decision` is the vision status, empty when vision is unavailable.
+// 0 means the frame produces an Observation.
 fun status(positionAvailable: Bool, latitude: Float, longitude: Float,
            headingAvailable: Bool, heading: Float,
-           id: Int, relativeAngle: Float, distance: Float): Int {
+           decision: String, hasBox: Bool, x: Float, w: Float, h: Float): Int {
     const position: Int = positionStatus(positionAvailable, latitude, longitude);
     if (position != 0) {
         return position;
@@ -199,19 +237,29 @@ fun status(positionAvailable: Bool, latitude: Float, longitude: Float,
     if (direction != 0) {
         return direction;
     }
-    const idResult: Int = idStatus(id);
-    if (idResult != 0) {
-        return idResult;
+    if (decision != "present") {
+        return 3;
     }
-    const angle: Int = angleStatus(relativeAngle);
-    if (angle != 0) {
-        return angle;
+    if (!hasBox) {
+        return 4;
     }
+    const distance: Float = boxDistance(x, w, h);
     const range: Int = distanceStatus(distance);
     if (range != 0) {
         return range;
     }
-    return resultStatus(targetLongitude(latitude, longitude, heading, relativeAngle, distance));
+    return resultStatus(targetLongitude(latitude, longitude, heading, boxAngle(x, w), distance));
+}
+
+// The Observation team: the band color, or `unknown` without one.
+fun teamOf(color: String): String {
+    if (color == "red") {
+        return "red";
+    }
+    if (color == "blue") {
+        return "blue";
+    }
+    return "unknown";
 }
 
 // ---- Self-check helpers ----
@@ -248,232 +296,180 @@ fun report(ok: Bool, label: String): Int {
 // ---- Vectors of spec/analyzer-observation-vectors.json ----
 // Generated from that file; one function per vector.
 
-
-// no-detections: A frame without markers is a successful empty result: no Observation, nothing rejected.
+// absent: The AI sees no person: nothing is published (FR-2).
 fun vector01(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    failures = failures + check(produced == 0);
-    return report(failures == 0, "no-detections-ok");
+    const result: Int = status(true, 59.9505, 30.311, true, 90.0, "absent", false, 0.0, 0.0, 0.0);
+    failures = failures + check(result == 3);  // NOT_CONFIRMED
+    return report(failures == 0, "absent-ok");
 }
 
-// single-east: The camera looks east and the marker is in the center of the frame, 10 m away: the target is 10 m east.
+// uncertain: An uncertain AI answer is not a confirmation: nothing is published (FR-2).
 fun vector02(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(true, 59.9505, 30.311, true, 90.0, 17, 0.0, 10.0);
-    if (status1 == 0) {
-        produced = produced + 1;
-        failures = failures + check(near(targetLatitude(59.9505, 90.0, 0.0, 10.0), 59.9505));
-        failures = failures + check(near(targetLongitude(59.9505, 30.311, 90.0, 0.0, 10.0), 30.311179595644));
-        failures = failures + check(near(localConfidence(10.0), 0.642857142857));
-    } else {
-        failures = failures + 1;
-    }
-    failures = failures + check(produced == 1);
-    return report(failures == 0, "single-east-ok");
+    const result: Int = status(true, 59.9505, 30.311, true, 90.0, "uncertain", false, 0.0, 0.0, 0.0);
+    failures = failures + check(result == 3);  // NOT_CONFIRMED
+    return report(failures == 0, "uncertain-ok");
 }
 
-// two-detections-heading-wraps: Same detections as the detector test mode `two`. Heading 350 plus 12.5 wraps to bearing 2.5.
+// center-east: The camera looks east and the person is in the center of the frame: the target is east of the device, about 10.8 m away.
 fun vector03(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(true, 59.9505, 30.311, true, 350.0, 17, 12.5, 3.2);
-    if (status1 == 0) {
-        produced = produced + 1;
-        failures = failures + check(near(targetLatitude(59.9505, 350.0, 12.5, 3.2), 59.950528750901));
-        failures = failures + check(near(targetLongitude(59.9505, 30.311, 350.0, 12.5, 3.2), 30.311002506833));
-        failures = failures + check(near(localConfidence(3.2), 0.797872340426));
+    const result: Int = status(true, 59.9505, 30.311, true, 90.0, "present", true, 0.45, 0.1, 0.2);
+    if (result == 0) {
+        const angle: Float = boxAngle(0.45, 0.1);
+        const distance: Float = boxDistance(0.45, 0.1, 0.2);
+        failures = failures + check(near(angle, 0.0));
+        failures = failures + check(near(distance, 10.790451606496));
+        failures = failures + check(near(targetLatitude(59.9505, 90.0, angle, distance), 59.9505));
+        failures = failures + check(near(targetLongitude(59.9505, 30.311, 90.0, angle, distance), 30.311193791811));
+        failures = failures + check(near(localConfidence(distance), 0.628659292914));
+        failures = failures + check(teamOf("red") == "red");
     } else {
         failures = failures + 1;
     }
-    // detection 2: id 23
-    const status2: Int = status(true, 59.9505, 30.311, true, 350.0, 23, -8.4, 5.7);
-    if (status2 == 0) {
-        produced = produced + 1;
-        failures = failures + check(near(targetLatitude(59.9505, 350.0, -8.4, 5.7), 59.950548640648));
-        failures = failures + check(near(targetLongitude(59.9505, 30.311, 350.0, -8.4, 5.7), 30.310967687161));
-        failures = failures + check(near(localConfidence(5.7), 0.732899022801));
-    } else {
-        failures = failures + 1;
-    }
-    failures = failures + check(produced == 2);
-    return report(failures == 0, "two-detections-heading-wraps-ok");
+    return report(failures == 0, "center-east-ok");
 }
 
-// southwest-in-southern-western-hemisphere: Negative latitude and longitude: the camera looks south, the marker is 30 degrees to the right (bearing 210, south-west), 40 m away.
+// right-of-center-heading-wraps: The person is right of the center, so the bearing is larger than the heading. Heading 350 plus about 22.8 degrees wraps through north.
 fun vector04(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 5
-    const status1: Int = status(true, -22.9068, -43.1729, true, 180.0, 5, 30.0, 40.0);
-    if (status1 == 0) {
-        produced = produced + 1;
-        failures = failures + check(near(targetLatitude(-22.9068, 180.0, 30.0, 40.0), -22.907111534143));
-        failures = failures + check(near(targetLongitude(-22.9068, -43.1729, 180.0, 30.0, 40.0), -43.173095262907));
-        failures = failures + check(near(localConfidence(40.0), 0.346153846154));
+    const result: Int = status(true, 59.9505, 30.311, true, 350.0, "present", true, 0.7, 0.2, 0.5);
+    if (result == 0) {
+        const angle: Float = boxAngle(0.7, 0.2);
+        const distance: Float = boxDistance(0.7, 0.2, 0.5);
+        failures = failures + check(near(angle, 22.788470267121));
+        failures = failures + check(near(distance, 4.6816229149));
+        failures = failures + check(near(targetLatitude(59.9505, 350.0, angle, distance), 59.95054105844));
+        failures = failures + check(near(targetLongitude(59.9505, 30.311, 350.0, angle, distance), 30.311018611278));
+        failures = failures + check(near(localConfidence(distance), 0.75804480316));
+        failures = failures + check(teamOf("blue") == "blue");
     } else {
         failures = failures + 1;
     }
-    failures = failures + check(produced == 1);
+    return report(failures == 0, "right-of-center-heading-wraps-ok");
+}
+
+// southwest-in-southern-western-hemisphere: Negative latitude and longitude: the camera looks south and the person is right of the center (bearing about 195.6). No band color gives the team unknown.
+fun vector05(): Int {
+    let failures: Int = 0;
+    const result: Int = status(true, -22.9068, -43.1729, true, 180.0, "present", true, 0.55, 0.3, 0.6);
+    if (result == 0) {
+        const angle: Float = boxAngle(0.55, 0.3);
+        const distance: Float = boxDistance(0.55, 0.3, 0.6);
+        failures = failures + check(near(angle, 15.646656993997));
+        failures = failures + check(near(distance, 3.735232746469));
+        failures = failures + check(near(targetLatitude(-22.9068, 180.0, angle, distance), -22.906832346954));
+        failures = failures + check(near(targetLongitude(-22.9068, -43.1729, 180.0, angle, distance), -43.172909835465));
+        failures = failures + check(near(localConfidence(distance), 0.783010884182));
+        failures = failures + check(teamOf("") == "unknown");
+    } else {
+        failures = failures + 1;
+    }
     return report(failures == 0, "southwest-in-southern-western-hemisphere-ok");
 }
 
-// maximum-range-north: Distance exactly MAX_RANGE_M is accepted. At the equator 100 m north is 100 / R radians of latitude.
-fun vector05(): Int {
+// left-edge-far: A small box at the left edge: the target is far away and west of the north heading.
+fun vector06(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 71
-    const status1: Int = status(true, 0.0, 0.0, true, 0.0, 71, 0.0, 100.0);
-    if (status1 == 0) {
-        produced = produced + 1;
-        failures = failures + check(near(targetLatitude(0.0, 0.0, 0.0, 100.0), 0.000899321606));
-        failures = failures + check(near(targetLongitude(0.0, 0.0, 0.0, 0.0, 100.0), 0.0));
-        failures = failures + check(near(localConfidence(100.0), 0.18));
+    const result: Int = status(true, 0.0, 0.0, true, 0.0, "present", true, 0.0, 0.04, 0.03);
+    if (result == 0) {
+        const angle: Float = boxAngle(0.0, 0.04);
+        const distance: Float = boxDistance(0.0, 0.04, 0.03);
+        failures = failures + check(near(angle, -33.908964138275));
+        failures = failures + check(near(distance, 86.678124964742));
+        failures = failures + check(near(targetLatitude(0.0, 0.0, angle, distance), 0.000646939084));
+        failures = failures + check(near(targetLongitude(0.0, 0.0, 0.0, angle, distance), -0.000434871959));
+        failures = failures + check(near(localConfidence(distance), 0.201471863958));
+        failures = failures + check(teamOf("red") == "red");
     } else {
         failures = failures + 1;
     }
-    failures = failures + check(produced == 1);
-    return report(failures == 0, "maximum-range-north-ok");
+    return report(failures == 0, "left-edge-far-ok");
 }
 
 // position-unavailable: No device position: nothing is guessed, no Observation is created.
-fun vector06(): Int {
+fun vector07(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(false, 0.0, 0.0, true, 90.0, 17, 0.0, 10.0);
-    failures = failures + check(status1 == 1);  // INVALID_POSITION
-    failures = failures + check(produced == 0);
+    const result: Int = status(false, 0.0, 0.0, true, 90.0, "present", true, 0.45, 0.1, 0.2);
+    failures = failures + check(result == 1);  // INVALID_POSITION
     return report(failures == 0, "position-unavailable-ok");
 }
 
 // latitude-out-of-range: Latitude 91 is not a valid position.
-fun vector07(): Int {
+fun vector08(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(true, 91.0, 30.311, true, 90.0, 17, 0.0, 10.0);
-    failures = failures + check(status1 == 1);  // INVALID_POSITION
-    failures = failures + check(produced == 0);
+    const result: Int = status(true, 91.0, 30.311, true, 90.0, "present", true, 0.45, 0.1, 0.2);
+    failures = failures + check(result == 1);  // INVALID_POSITION
     return report(failures == 0, "latitude-out-of-range-ok");
 }
 
 // latitude-beyond-supported: |latitude| above MAX_ABS_LATITUDE (80) is outside the validity of the local approximation.
-fun vector08(): Int {
+fun vector09(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(true, 80.5, 30.311, true, 90.0, 17, 0.0, 10.0);
-    failures = failures + check(status1 == 1);  // INVALID_POSITION
-    failures = failures + check(produced == 0);
+    const result: Int = status(true, 80.5, 30.311, true, 90.0, "present", true, 0.45, 0.1, 0.2);
+    failures = failures + check(result == 1);  // INVALID_POSITION
     return report(failures == 0, "latitude-beyond-supported-ok");
 }
 
 // heading-unavailable: No device heading: no Observation.
-fun vector09(): Int {
+fun vector10(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(true, 59.9505, 30.311, false, 0.0, 17, 0.0, 10.0);
-    failures = failures + check(status1 == 2);  // INVALID_HEADING
-    failures = failures + check(produced == 0);
+    const result: Int = status(true, 59.9505, 30.311, false, 0.0, "present", true, 0.45, 0.1, 0.2);
+    failures = failures + check(result == 2);  // INVALID_HEADING
     return report(failures == 0, "heading-unavailable-ok");
 }
 
 // heading-360: Heading must be in [0, 360): 360.0 is rejected, it is not silently wrapped.
-fun vector10(): Int {
+fun vector11(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(true, 59.9505, 30.311, true, 360.0, 17, 0.0, 10.0);
-    failures = failures + check(status1 == 2);  // INVALID_HEADING
-    failures = failures + check(produced == 0);
+    const result: Int = status(true, 59.9505, 30.311, true, 360.0, "present", true, 0.45, 0.1, 0.2);
+    failures = failures + check(result == 2);  // INVALID_HEADING
     return report(failures == 0, "heading-360-ok");
 }
 
-// id-out-of-range: ArUco id 72 is not a game marker (valid ids are 0..71).
-fun vector11(): Int {
-    let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 72
-    const status1: Int = status(true, 59.9505, 30.311, true, 90.0, 72, 0.0, 10.0);
-    failures = failures + check(status1 == 3);  // INVALID_ID
-    failures = failures + check(produced == 0);
-    return report(failures == 0, "id-out-of-range-ok");
-}
-
-// angle-out-of-range: A relative angle of 90 degrees or more cannot be inside a camera frame.
+// present-without-box: A confirmed person without a box has no position in the frame: no Observation.
 fun vector12(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(true, 59.9505, 30.311, true, 90.0, 17, 90.0, 10.0);
-    failures = failures + check(status1 == 4);  // INVALID_ANGLE
-    failures = failures + check(produced == 0);
-    return report(failures == 0, "angle-out-of-range-ok");
+    const result: Int = status(true, 59.9505, 30.311, true, 90.0, "present", false, 0.0, 0.0, 0.0);
+    failures = failures + check(result == 4);  // NO_BOX
+    return report(failures == 0, "present-without-box-ok");
 }
 
-// zero-distance: Distance must be greater than 0.
+// beyond-maximum-range: A box this low puts the person beyond MAX_RANGE_M.
 fun vector13(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(true, 59.9505, 30.311, true, 90.0, 17, 0.0, 0.0);
-    failures = failures + check(status1 == 5);  // INVALID_DISTANCE
-    failures = failures + check(produced == 0);
-    return report(failures == 0, "zero-distance-ok");
-}
-
-// beyond-maximum-range: Distance above MAX_RANGE_M is rejected.
-fun vector14(): Int {
-    let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(true, 59.9505, 30.311, true, 90.0, 17, 0.0, 100.01);
-    failures = failures + check(status1 == 5);  // INVALID_DISTANCE
-    failures = failures + check(produced == 0);
+    const result: Int = status(true, 59.9505, 30.311, true, 90.0, "present", true, 0.45, 0.1, 0.02);
+    failures = failures + check(result == 5);  // INVALID_DISTANCE
     return report(failures == 0, "beyond-maximum-range-ok");
 }
 
-// invalid-detection-does-not-hide-valid-one: Every detection is judged on its own: id 18 is rejected, id 23 still produces an Observation.
-fun vector15(): Int {
+// antimeridian: The calculated longitude would exceed 180 degrees: the antimeridian is not supported.
+fun vector14(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 18
-    const status1: Int = status(true, 59.9505, 30.311, true, 350.0, 18, 0.0, -2.0);
-    failures = failures + check(status1 == 5);  // INVALID_DISTANCE
-    // detection 2: id 23
-    const status2: Int = status(true, 59.9505, 30.311, true, 350.0, 23, -8.4, 5.7);
-    if (status2 == 0) {
-        produced = produced + 1;
-        failures = failures + check(near(targetLatitude(59.9505, 350.0, -8.4, 5.7), 59.950548640648));
-        failures = failures + check(near(targetLongitude(59.9505, 30.311, 350.0, -8.4, 5.7), 30.310967687161));
-        failures = failures + check(near(localConfidence(5.7), 0.732899022801));
-    } else {
-        failures = failures + 1;
-    }
-    failures = failures + check(produced == 1);
-    return report(failures == 0, "invalid-detection-does-not-hide-valid-one-ok");
+    const result: Int = status(true, 0.0, 179.99999, true, 90.0, "present", true, 0.45, 0.1, 0.2);
+    failures = failures + check(result == 6);  // INVALID_RESULT
+    return report(failures == 0, "antimeridian-ok");
 }
 
-// antimeridian: The calculated longitude would exceed 180 degrees: the antimeridian is not supported.
-fun vector16(): Int {
+// FR-6: the team of the band color, and the angle at the edges and the center of the frame.
+fun teamChecks(): Int {
     let failures: Int = 0;
-    let produced: Int = 0;
-    // detection 1: id 17
-    const status1: Int = status(true, 0.0, 179.99999, true, 90.0, 17, 0.0, 10.0);
-    failures = failures + check(status1 == 6);  // INVALID_RESULT
-    failures = failures + check(produced == 0);
-    return report(failures == 0, "antimeridian-ok");
+    failures = failures + check(teamOf("red") == "red");
+    failures = failures + check(teamOf("blue") == "blue");
+    failures = failures + check(teamOf("") == "unknown");
+    failures = failures + check(teamOf("green") == "unknown");
+    failures = failures + check(near(boxAngle(0.4, 0.2), 0.0));
+    failures = failures + check(near(boxAngle(0.0, 1.0), 0.0));
+    failures = failures + check(near(boxAngle(0.9, 0.2), 35.0));
+    failures = failures + check(near(boxAngle(-0.1, 0.2), -35.0));
+    return report(failures == 0, "analyzer-team-ok");
 }
 
 fun main() {
     const config: String = runtime.launchConfig();
     if (config != "") {
-        observeOnce(json.getString(config, "observerId"));
+        runAnalyzer(config);
         return;
     }
     let failures: Int = 0;
@@ -491,8 +487,7 @@ fun main() {
     failures = failures + vector12();
     failures = failures + vector13();
     failures = failures + vector14();
-    failures = failures + vector15();
-    failures = failures + vector16();
+    failures = failures + teamChecks();
     if (failures == 0) {
         runtime.log("analyzer-observation-ok");
     } else {
@@ -501,48 +496,276 @@ fun main() {
     runtime.log(fixtureDelivery());
 }
 
-fun observeOnce(observerId: String) {
+// ---- Configured analysis loop ----
+// Launch settings: `observerId` (required), `cycles` (optional, default 1; 0 repeats until the
+// process is stopped), `poseSource` (optional): `runtime` (default) reads the Runtime
+// location and orientation APIs, `host` takes the newest pose packet from the launcher (see
+// latestHostPose below), `statsIntervalMs` (optional, positive, default 60000): the period
+// of the frame summary, and `team` (optional, `red` or `blue`): the team the operator tagged
+// for every person in view, used instead of the AI's bracelet color (#199).
+fun runAnalyzer(config: String) {
+    if (!json.hasKey(config, "observerId")) {
+        runtime.log("analyzer-missing-observer");
+        return;
+    }
+    const observerId: String = json.getString(config, "observerId");
     if (observerId == "") {
         runtime.log("analyzer-missing-observer");
         return;
     }
-    if (location.read(1000) != 0) {
-        runtime.log("analyzer-location-unavailable");
+    // The Runtime check of an IPC Observation also bounds observerId to 64 UTF-8 bytes.
+    if (json.validateObservation(observationJson(observerId, "unknown", 0.0, 0.0, 0.0, 0), 1) != 1) {
+        runtime.log("analyzer-invalid-observer");
         return;
     }
-    if (orientation.read(1000) != 0) {
-        runtime.log("analyzer-heading-unavailable");
+    let cycles: Int = 1;
+    if (json.hasKey(config, "cycles")) {
+        cycles = json.getInt(config, "cycles");
+    }
+    if (cycles < 0) {
+        runtime.log("analyzer-invalid-cycles");
         return;
     }
-    const sent: Int = transmitDetections(camera.detectMarkers(), observerId, time.nowMs(),
-                                         true, location.latitude(), location.longitude(),
-                                         true, orientation.heading());
-    runtime.log(text.concat("analyzer-sent ", text.fromInt(sent)));
-    // Keep the local ArUco/IPC path independent of the optional cloud request.
-    reportVision();
+    let fromHost: Bool = false;
+    if (json.hasKey(config, "poseSource")) {
+        const source: String = json.getString(config, "poseSource");
+        if (source == "host") {
+            fromHost = true;
+        } else if (source != "runtime") {
+            runtime.log("analyzer-invalid-pose-source");
+            return;
+        }
+    }
+    let tagged: String = "";
+    if (json.hasKey(config, "team")) {
+        tagged = json.getString(config, "team");
+        if (teamOf(tagged) == "unknown") {
+            runtime.log("analyzer-invalid-team");
+            return;
+        }
+    }
+    let statsPeriod: Int = statsIntervalMs();
+    if (json.hasKey(config, "statsIntervalMs")) {
+        statsPeriod = json.getInt(config, "statsIntervalMs");
+    }
+    if (statsPeriod <= 0) {
+        runtime.log("analyzer-invalid-stats-interval");
+        return;
+    }
+    let pose: String = "";
+    let done: Int = 0;
+    let previous: String = "";
+    let running: Bool = true;
+    // Frame counts since the last summary (#194).
+    let statsStarted: Int = time.nowMs();
+    let frames: Int = 0;
+    let sent: Int = 0;
+    let suppressed: Int = 0;
+    let unavailable: Int = 0;
+    let rejected: Int = 0;
+    let noPose: Int = 0;
+    while (running) {
+        const started: Int = time.nowMs();
+        if (frames > 0) {
+            if (started - statsStarted >= statsPeriod) {
+                runtime.log(statsLine(frames, sent, suppressed, unavailable, rejected, noPose));
+                statsStarted = started;
+                frames = 0;
+                sent = 0;
+                suppressed = 0;
+                unavailable = 0;
+                rejected = 0;
+                noPose = 0;
+            }
+        }
+        if (fromHost) {
+            pose = latestHostPose(pose);
+        }
+        const state: String = analyzeFrame(observerId, fromHost, pose, tagged);
+        frames = frames + 1;
+        if (state == "") {
+            sent = sent + 1;
+        } else if (state == "analyzer-location-unavailable") {
+            noPose = noPose + 1;
+        } else if (state == "analyzer-heading-unavailable") {
+            noPose = noPose + 1;
+        } else if (state == "analyzer-suppressed absent") {
+            suppressed = suppressed + 1;
+        } else if (state == "analyzer-suppressed uncertain") {
+            suppressed = suppressed + 1;
+        } else if (state == "analyzer-rejected no-box") {
+            rejected = rejected + 1;
+        } else if (state == "analyzer-rejected distance") {
+            rejected = rejected + 1;
+        } else if (state == "analyzer-rejected result") {
+            rejected = rejected + 1;
+        } else {
+            unavailable = unavailable + 1;
+        }
+        // A repeated quiet state is reported once, so a continuous run does not flood the log.
+        // Every send is reported by analyzeFrame itself and returns an empty state.
+        if (state != previous) {
+            if (state != "") {
+                runtime.log(state);
+            }
+        }
+        previous = state;
+        done = done + 1;
+        if (cycles > 0) {
+            if (done >= cycles) {
+                running = false;
+            }
+        }
+        if (running) {
+            pause(started);
+        }
+    }
 }
 
-fun reportVision() {
-    const result: String = vision.recognize();
-    const status: String = vision.status(result);
-    if (status == "") {
-        runtime.log("analyzer-vision-unavailable");
+// Keeps the starts of two cycles at least cycleIntervalMs() apart. A slow vision call needs no
+// pause. A wall clock that moves backwards gives at most one full interval.
+fun pause(started: Int) {
+    let wait: Int = cycleIntervalMs() - (time.nowMs() - started);
+    if (wait > cycleIntervalMs()) {
+        wait = cycleIntervalMs();
+    }
+    if (wait > 0) {
+        time.sleep(wait);
+    }
+}
+
+fun statsLine(frames: Int, sent: Int, suppressed: Int, unavailable: Int, rejected: Int,
+               noPose: Int): String {
+    let line: String = text.concat("analyzer-stats frames=", text.fromInt(frames));
+    line = text.concat(line, text.concat(" sent=", text.fromInt(sent)));
+    line = text.concat(line, text.concat(" suppressed=", text.fromInt(suppressed)));
+    line = text.concat(line, text.concat(" unavailable=", text.fromInt(unavailable)));
+    line = text.concat(line, text.concat(" rejected=", text.fromInt(rejected)));
+    return text.concat(line, text.concat(" no-pose=", text.fromInt(noPose)));
+}
+
+// One frame: device pose, AI recognition, then IPC delivery.
+// Returns the quiet state of the frame, or "" after it has logged a send.
+// A non-empty `tagged` team replaces the AI's bracelet color.
+fun analyzeFrame(observerId: String, fromHost: Bool, pose: String, tagged: String): String {
+    let latitude: Float = 0.0;
+    let longitude: Float = 0.0;
+    let heading: Float = 0.0;
+    if (fromHost) {
+        if (!hostPosition(pose)) {
+            return "analyzer-location-unavailable";
+        }
+        latitude = json.getFloat(pose, "latitude");
+        longitude = json.getFloat(pose, "longitude");
+        if (positionStatus(true, latitude, longitude) != 0) {
+            return "analyzer-location-unavailable";
+        }
+        if (!json.hasKey(pose, "headingDeg")) {
+            return "analyzer-heading-unavailable";
+        }
+        heading = json.getFloat(pose, "headingDeg");
+        if (headingStatus(true, heading) != 0) {
+            return "analyzer-heading-unavailable";
+        }
     } else {
-        runtime.log(text.concat("analyzer-vision ", status));
-        runtime.log(text.concat("analyzer-vision-result ", result));
+        if (location.read(1000) != 0) {
+            return "analyzer-location-unavailable";
+        }
+        latitude = location.latitude();
+        longitude = location.longitude();
+        if (positionStatus(true, latitude, longitude) != 0) {
+            return "analyzer-location-unavailable";
+        }
+        if (orientation.read(1000) != 0) {
+            return "analyzer-heading-unavailable";
+        }
+        heading = orientation.heading();
+        if (headingStatus(true, heading) != 0) {
+            return "analyzer-heading-unavailable";
+        }
     }
+    // The image is uploaded only with a usable pose (FR-2): without one no Observation is possible.
+    const timestamp: Int = time.nowMs();
+    const result: String = vision.recognize();
+    const reason: Int = frameStatus(result, latitude, longitude, heading);
+    if (reason == 3) {
+        const decision: String = vision.status(result);
+        if (decision == "") {
+            // The Runtime's fixed failure code, such as http-429 or timeout (#193).
+            return text.concat("analyzer-suppressed unavailable: ", vision.error());
+        }
+        return text.concat("analyzer-suppressed ", decision);
+    }
+    if (reason == 4) {
+        return "analyzer-rejected no-box";
+    }
+    if (reason == 5) {
+        return "analyzer-rejected distance";
+    }
+    if (reason != 0) {
+        return "analyzer-rejected result";
+    }
+    const sent: Int = deliver(result, observerId, timestamp, latitude, longitude, heading, tagged);
+    runtime.log(text.concat("analyzer-sent ", text.fromInt(sent)));
+    return "";
 }
 
+// ---- Pose from the launcher ----
+// The desktop launcher forwards the operator's phone fix and the bearing of the phone's rear
+// camera on the existing host update channel:
+// {"status":"fix","latitude":..,"longitude":..,"headingDeg":..}. Any other status, or a fix
+// without `headingDeg`, leaves the pose unusable until the next packet.
+// The whole queue is drained: a vision call can block for 16 seconds while pose updates arrive.
+fun latestHostPose(previous: String): String {
+    let latest: String = previous;
+    let packet: String = runtime.pollHostUpdate();
+    while (packet != "") {
+        latest = packet;
+        packet = runtime.pollHostUpdate();
+    }
+    return latest;
+}
 
-// ---- IPC delivery from real calculated values, not from a prebuilt message ----
-// The input arrays and pose are fixtures for Sprint 4. Camera/device integration is #142.
+fun hostPosition(pose: String): Bool {
+    if (pose == "") {
+        return false;
+    }
+    if (!json.hasKey(pose, "status")) {
+        return false;
+    }
+    if (json.getString(pose, "status") != "fix") {
+        return false;
+    }
+    if (!json.hasKey(pose, "latitude")) {
+        return false;
+    }
+    return json.hasKey(pose, "longitude");
+}
 
-fun observationJson(id: Int, observerId: String, latitude: Float, longitude: Float,
+// ---- Observation from one vision result ----
+
+// One coordinate of the vision box; 0 without a box.
+fun boxValue(result: String, key: String): Float {
+    const box: String = vision.bbox(result);
+    if (box == "") {
+        return 0.0;
+    }
+    return json.getFloat(box, key);
+}
+
+// The validation reason of one vision result for a pose that is already usable.
+fun frameStatus(result: String, latitude: Float, longitude: Float, heading: Float): Int {
+    return status(true, latitude, longitude, true, heading, vision.status(result),
+                  vision.bbox(result) != "", boxValue(result, "x"), boxValue(result, "w"),
+                  boxValue(result, "h"));
+}
+
+fun observationJson(observerId: String, team: String, latitude: Float, longitude: Float,
                     confidence: Float, timestamp: Int): String {
-    let message: String = "{\"type\":\"OBSERVATION\",\"targetId\":";
-    message = text.concat(message, json.quote(text.fromInt(id)));
-    message = text.concat(message, ",\"observerId\":");
+    let message: String = "{\"type\":\"OBSERVATION\",\"observerId\":";
     message = text.concat(message, json.quote(observerId));
+    message = text.concat(message, ",\"team\":");
+    message = text.concat(message, json.quote(team));
     message = text.concat(message, ",\"latitude\":");
     message = text.concat(message, text.fromFloat(latitude));
     message = text.concat(message, ",\"longitude\":");
@@ -554,70 +777,70 @@ fun observationJson(id: Int, observerId: String, latitude: Float, longitude: Flo
     return text.concat(message, "}");
 }
 
-// Returns number of successfully sent Observations, or -1 if any send failed.
-// Invalid individual detections are ignored without hiding valid detections.
-// This deliberately uses the same status/calculation/confidence as the 16 vector tests.
-fun transmitDetections(detections: String, observerId: String, timestamp: Int,
-                       positionAvailable: Bool, deviceLatitude: Float, deviceLongitude: Float,
-                       headingAvailable: Bool, heading: Float): Int {
-    const count: Int = json.arrayLength(detections);
-    let index: Int = 0;
-    let sent: Int = 0;
-    let failed: Bool = false;
-    while (index < count) {
-        const detection: String = json.arrayObject(detections, index);
-        const id: Int = json.getInt(detection, "id");
-        const relativeAngle: Float = json.getFloat(detection, "relativeAngle");
-        const distance: Float = json.getFloat(detection, "distance");
-        if (status(positionAvailable, deviceLatitude, deviceLongitude,
-                   headingAvailable, heading, id, relativeAngle, distance) == 0) {
-            const latitude: Float = targetLatitude(deviceLatitude, heading, relativeAngle, distance);
-            const longitude: Float = targetLongitude(deviceLatitude, deviceLongitude,
-                                                     heading, relativeAngle, distance);
-            const confidence: Float = localConfidence(distance);
-            const message: String = observationJson(id, observerId, latitude, longitude,
-                                                    confidence, timestamp);
-            if (runtime.ipc_send(message) == 0) {
-                sent = sent + 1;
-            } else {
-                failed = true;
-            }
-        }
-        index = index + 1;
+// Sends the Observation of a valid vision result (frameStatus 0) from real calculated values,
+// not from a prebuilt message. Returns 1 after the send, or -1 if it failed.
+// This deliberately uses the same calculation and confidence as the vector tests.
+fun deliver(result: String, observerId: String, timestamp: Int,
+            deviceLatitude: Float, deviceLongitude: Float, heading: Float, tagged: String): Int {
+    let team: String = tagged;
+    if (team == "") {
+        team = teamOf(vision.teamColor(result));
     }
-    if (failed) {
-        return -1;
+    const x: Float = boxValue(result, "x");
+    const w: Float = boxValue(result, "w");
+    const angle: Float = boxAngle(x, w);
+    const distance: Float = boxDistance(x, w, boxValue(result, "h"));
+    const message: String = observationJson(
+        observerId, team,
+        targetLatitude(deviceLatitude, heading, angle, distance),
+        targetLongitude(deviceLatitude, deviceLongitude, heading, angle, distance),
+        localConfidence(distance), timestamp);
+    if (runtime.ipc_send(message) == 0) {
+        return 1;
     }
-    return sent;
+    return -1;
 }
 
-// Exercise 0, 1, 2 detections and a mixed invalid+valid frame.
+// The fixture path of deliver(): 0 when the result produces no Observation.
+fun transmit(result: String, observerId: String, timestamp: Int,
+             deviceLatitude: Float, deviceLongitude: Float, heading: Float): Int {
+    if (frameStatus(result, deviceLatitude, deviceLongitude, heading) != 0) {
+        return 0;
+    }
+    return deliver(result, observerId, timestamp, deviceLatitude, deviceLongitude, heading, "");
+}
+
+// Exercise an absent person, three confirmed people and one confirmed person without a box.
 // With Map absent, all send attempts return -1 without stopping the VM.
-// With a live Map, four actual serialized Observations cross the IPC socket.
+// With a live Map, three actual serialized Observations cross the IPC socket.
 fun fixtureDelivery(): String {
-    const zero: Int = transmitDetections("[]", "device-1", 1800000000100,
-                                         true, 59.9505, 30.311, true, 90.0);
-    const one: Int = transmitDetections(
-        "[{\"id\":17,\"relativeAngle\":0.0,\"distance\":10.0}]",
-        "device-1", 1800000000100, true, 59.9505, 30.311, true, 90.0);
-    const two: Int = transmitDetections(
-        "[{\"id\":17,\"relativeAngle\":12.5,\"distance\":3.2},{\"id\":23,\"relativeAngle\":-8.4,\"distance\":5.7}]",
-        "device-2", 9007199254740993, true, 59.9505, 30.311, true, 350.0);
-    const mixed: Int = transmitDetections(
-        "[{\"id\":18,\"relativeAngle\":0.0,\"distance\":-2.0},{\"id\":23,\"relativeAngle\":-8.4,\"distance\":5.7}]",
-        "device-3", 1800000000101, true, 59.9505, 30.311, true, 350.0);
-    if (zero == 0) {
-        if (one == 1) {
-            if (two == 2) {
-                if (mixed == 1) {
-                    return "analyzer-ipc-sent";
+    const absent: Int = transmit("{\"status\":\"absent\",\"bbox\":null,\"teamColor\":null}",
+                                 "device-1", 1800000000100, 59.9505, 30.311, 90.0);
+    const red: Int = transmit(
+        "{\"status\":\"present\",\"bbox\":{\"x\":0.45,\"y\":0.3,\"w\":0.1,\"h\":0.2},\"teamColor\":\"red\"}",
+        "device-1", 1800000000100, 59.9505, 30.311, 90.0);
+    const unknown: Int = transmit(
+        "{\"status\":\"present\",\"bbox\":{\"x\":0.7,\"y\":0.2,\"w\":0.2,\"h\":0.5},\"teamColor\":null}",
+        "device-2", 9007199254740993, 59.9505, 30.311, 350.0);
+    const noBox: Int = transmit("{\"status\":\"present\",\"bbox\":null,\"teamColor\":\"blue\"}",
+                                "device-3", 1800000000101, 59.9505, 30.311, 350.0);
+    const blue: Int = transmit(
+        "{\"status\":\"present\",\"bbox\":{\"x\":0.7,\"y\":0.2,\"w\":0.2,\"h\":0.5},\"teamColor\":\"blue\"}",
+        "device-3", 1800000000101, 59.9505, 30.311, 350.0);
+    if (absent == 0) {
+        if (noBox == 0) {
+            if (red == 1) {
+                if (unknown == 1) {
+                    if (blue == 1) {
+                        return "analyzer-ipc-sent";
+                    }
                 }
             }
-        }
-        if (one == -1) {
-            if (two == -1) {
-                if (mixed == -1) {
-                    return "analyzer-ipc-unavailable";
+            if (red == -1) {
+                if (unknown == -1) {
+                    if (blue == -1) {
+                        return "analyzer-ipc-unavailable";
+                    }
                 }
             }
         }

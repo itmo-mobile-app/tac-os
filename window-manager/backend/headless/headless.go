@@ -66,7 +66,7 @@ func (w *window) Close() error {
 	return nil
 }
 
-func (w *window) PollEvents() ([]string, error) {
+func (w *window) PollEvents(_ backend.EventOptions) ([]backend.Event, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return nil, nil

@@ -44,9 +44,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - component: Marker Detector core
-            directory: prototypes/marker-detect
-            packages: ./pose ./marker ./ipc ./internal/runtimehelper
           - component: Broker
             directory: broker
             packages: ./...
@@ -109,10 +106,11 @@ jobs:
           go build -o "$RUNNER_TEMP/wm-server-headless" ./cmd/wm-server
           go build -o "$RUNNER_TEMP/wm-client" ./cmd/wm-client
 
-      - name: Build Window Manager SDL2 backend
+      - name: Build SDL2 backend and test fullscreen on X11
         if: matrix.component == 'Window Manager'
         working-directory: window-manager
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev
+          sudo apt-get install -y libsdl2-dev xvfb xauth jwm x11-utils libxtst6 python3-pil
           go build -tags sdl -o "$RUNNER_TEMP/wm-server-sdl" ./cmd/wm-server
+          /usr/bin/python3 backend/sdl/fullscreen_x11_test.py "$RUNNER_TEMP/wm-server-sdl"

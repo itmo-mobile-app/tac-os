@@ -14,15 +14,15 @@ Create a specification only when the corresponding contract becomes necessary.
 | [`language.md`](language.md) | `.tc` syntax | approved |
 | [`bytecode.md`](bytecode.md) | Compiler ↔ VM | approved |
 | [`vm-execution.md`](vm-execution.md) | C++ host ↔ independent VM executions | proposed; Runtime isolation restrictions reviewed in #117 |
-| [`runtime-api.md`](runtime-api.md) | VM ↔ Runtime and initial Camera API | approved; C++ Camera client implemented (#94) |
-| [`camera-detector-protocol.md`](camera-detector-protocol.md) | Private C++ Runtime ↔ Go marker detector IPC | approved; Go helper and C++ Runtime client implemented |
+| [`runtime-api.md`](runtime-api.md) | VM ↔ Runtime, camera preview and still-image vision API | approved |
 | [`ipc.md`](ipc.md) | Analyzer ↔ Map | approved |
 | [`broker-protocol.md`](broker-protocol.md) | Client/Target Service ↔ Broker | approved |
+| [`target-aggregation.md`](target-aggregation.md) | Target Service: target assignment, probability, decay, restart | approved (#91, #148, #187) |
 | [`data-model.md`](data-model.md) | Shared domain structures | approved |
-| [`analyzer-observation.md`](analyzer-observation.md) | Analyzer: target coordinates, local confidence, AI recognition boundary | proposed for review (#98) |
+| [`analyzer-observation.md`](analyzer-observation.md) | Analyzer: camera geometry, target coordinates, team, local confidence | approved (#98, #187) |
 | [`sql.md`](sql.md) | SQL subset for the DBMS | approved |
 | [`dbms-protocol.md`](dbms-protocol.md) | Target Service ↔ DBMS binary-framed SQL/JSON | approved design; implementation pending |
-| [`map-rendering.md`](map-rendering.md) | Map coordinates, assets and drawing | Go prototype; WM and Broker E2E covered; `.tc` Map pending |
+| [`map-rendering.md`](map-rendering.md) | Map coordinates, assets and drawing | Go prototype and `.tc` Map; WM and Broker E2E covered; #187 tactical marks approved |
 
 The original Sprint 0 contracts were drafted by Architecture & Integration and then reviewed and approved by the owner of the
 corresponding area (see `docs/ai-context/03-team-ownership.md`) during Sprint 0. An approved contract

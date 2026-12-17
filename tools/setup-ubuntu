@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Install Ubuntu packages and build the selected TAC-OS launcher dependencies.
+set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+Usage: ./tools/setup-ubuntu client|server|all [--build-only] [--dry-run]
+
+  client        Build the compiler, Map bytecode, VM and SDL window manager.
+  server        Build Broker, DBMS and Target Service without the desktop SDK.
+  all           Build both roles on the same machine.
+  --build-only  Use existing dependencies and skip APT.
+  --dry-run     Print commands without installing packages or writing files.
+  -h, --help    Show this help.
+
+Run as your normal user. Only APT uses sudo when required.
+TACOS_BUILD_DIR defaults to build/platform-check. See docs/testing/ubuntu-setup.md.
+HELP
+}
+
+fail() { echo "setup-ubuntu: $*" >&2; exit 1; }
+run() {
+    printf '+'
+    printf ' %q' "$@"
+    printf '\n'
+    if ! $dry_run; then "$@"; fi
+}
+
+role=
+install=true
+dry_run=false
+for arg in "$@"; do
+    case $arg in
+        client|server|all)
+            [[ -z $role ]] || fail "choose exactly one role: client, server or all"
+            role=$arg ;;
+        --build-only) install=false ;;
+        --dry-run) dry_run=true ;;
+        -h|--help) usage; exit 0 ;;
+        *) fail "unknown argument '$arg'. See --help." ;;
+    esac
+done
+[[ -n $role ]] || fail "select client, server or all. See --help."
+
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+build=${TACOS_BUILD_DIR:-"$root/build/platform-check"}
+[[ $build == /* ]] || build="$PWD/$build"
+cd "$root"
+
+if $install; then
+    if ! $dry_run; then
+        grep -qx 'ID=ubuntu' /etc/os-release || fail "APT setup requires Ubuntu. For existing tools use --build-only."
+    fi
+    packages=(ca-certificates golang-go python3)
+    if [[ $role != server ]]; then
+        packages+=(build-essential cmake pkg-config openjdk-17-jdk-headless libsdl2-dev
+                   python3-pil fonts-dejavu-core adb libgstreamer-plugins-base1.0-dev
+                   gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good)
+    fi
+    elevate=()
+    if (( EUID != 0 )); then elevate=(sudo); fi
+    run "${elevate[@]}" apt-get update
+    run "${elevate[@]}" apt-get install -y --no-remove --no-install-recommends "${packages[@]}"
+fi
+
+# Keep Go on the installed toolchain.
+export GOTOOLCHAIN=local
+if ! $dry_run; then
+    command -v go >/dev/null || fail "Go 1.22 or later is required"
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || fail "Python 3.10 or later is required"
+fi
+run mkdir -p "$build"
+if [[ $role == server ]]; then
+    # Avoid configuring the C++ and multimedia toolchain on a server-only host.
+    run mkdir -p "$build/server/dbms"
+    run go -C broker build -o "$build/broker" .
+    run go -C server/dbms build -o "$build/server/dbms/tacdb-server" ./cmd/tacdb-server
+    run go -C target-service build -o "$build/target-service" .
+else
+    python=${TACOS_PYTHON:-python3}
+    if [[ -z ${TACOS_PYTHON:-} && -x build/map-image-env/bin/python3 ]]; then
+        python="$root/build/map-image-env/bin/python3"
+    fi
+    if ! $dry_run; then
+        python=$(command -v "$python") || fail "check TACOS_PYTHON"
+        "$python" -c 'from PIL import Image, ImageFont' || fail "Pillow unavailable in $python. Check TACOS_PYTHON."
+        pkg-config --exists sdl2 gstreamer-video-1.0 || fail "SDL2 and GStreamer development packages are required"
+    fi
+    run ./compiler/gradlew --no-daemon -p compiler installDist
+    run go -C window-manager build -tags sdl -o "$build/wm-server-sdl" ./cmd/wm-server
+    run cmake -S . -B "$build" "-DPython3_EXECUTABLE=$python" "-DTACOS_PREVIEW_WM=$build/wm-server-sdl"
+    targets=(tacvm tacos_map_tc tacos_analyzer_tc)
+    if [[ $role == all ]]; then targets+=(tacos_server); fi
+    run cmake --build "$build" --parallel 3 --target "${targets[@]}"
+fi
+if ! $dry_run; then echo "Built $role in $build"; fi

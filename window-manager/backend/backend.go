@@ -22,10 +22,36 @@ type DrawingWindow interface {
 	Present() error
 }
 
+type X11PreviewWindow interface {
+	X11WindowID() (int64, error)
+}
+
+type TextInputWindow interface {
+	SetTextInput(bool)
+}
+
+type Event struct {
+	Name   string
+	X, Y   int
+	DX, DY int
+	Text   string
+	Key    string
+}
+
+type EventOptions struct {
+	PreviewActive bool
+	PointerClicks bool
+	TextInput     bool
+}
+
+func (o EventOptions) PointerGestures() bool {
+	return o.PointerClicks && !o.TextInput && !o.PreviewActive
+}
+
 type Window interface {
 	Show() error
 	Close() error
-	PollEvents() ([]string, error)
+	PollEvents(EventOptions) ([]Event, error)
 }
 
 type Backend interface {

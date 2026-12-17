@@ -5,5 +5,4 @@ fun main() {
     runtime.log(runtime.ipc_receive());
     runtime.log(runtime.ipc_receive());
     runtime.log(runtime.ipc_receive());
-    runtime.log(runtime.ipc_receive());
 }

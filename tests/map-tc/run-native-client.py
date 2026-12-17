@@ -80,20 +80,30 @@ def main():
             until('WM sockets', lambda: command.exists() and events.exists())
             config = {'ipcSocket': str(ipc), 'wmSocket': str(command), 'wmEventSocket': str(events),
                       'app': {'image': str(root / 'app/map/assets/test-map.png'),
-                              'uiDirectory': str(root / 'app/map/assets/map-ui'), 'ownTeam': 0,
+                              'uiDirectory': str(root / 'app/map/assets/map-ui'), 'teamColor': 'red',
                               'brokerHost': '127.0.0.1', 'brokerPort': port}}
             config_file = directory / 'map.json'
             config_file.write_text(json.dumps(config))
             vm = run('map', [build / 'vm/tacvm', directory / 'map.bc', '--config', config_file])
             until('Map ready', lambda: logged('map', 'map-ready'))
             xid = until('native SDL window', window_id)
-            analyzer_config = {'ipcSocket': str(ipc),
-                               'cameraHelper': str(build / 'runtime/tests/camera/marker-detect'),
-                               'cameraFakeMode': 'two', 'position': {'latitude': 59.95, 'longitude': 30.311},
-                               'heading': 0, 'app': {'observerId': 'native-observer'}}
+            analyzer_config = {'ipcSocket': str(ipc), 'position': {'latitude': 59.95, 'longitude': 30.311},
+                               'heading': 0, 'app': {'observerId': 'native-observer', 'cycles': 2}}
             analyzer_file = directory / 'analyzer.json'
             analyzer_file.write_text(json.dumps(analyzer_config))
+            # The deterministic vision helper confirms one red player per frame; nothing is uploaded.
+            helper = directory / 'vision-helper'
+            helper.write_text((root / 'tests/vision/fake_helper.py').read_text())
+            helper.chmod(0o700)
+            saved = dict(env)
+            env.pop('OPENROUTER_API_KEY', None)
+            env.update(TACOS_VISION_HELPER=str(helper),
+                       TACOS_VISION_IMAGE=str(directory / 'frame.png'), TACOS_VISION_ALLOW_UPLOAD='1',
+                       TACOS_TEST_VISION_STARTED=str(directory / 'vision.pid'),
+                       TACOS_TEST_VISION_MODE='present', TACOS_TEST_VISION_COLOR='red')
             analyzer = run('analyzer', [build / 'vm/tacvm', directory / 'analyzer.bc', '--config', analyzer_file])
+            env.clear()
+            env.update(saved)
             assert analyzer.wait(timeout=10) == 0
             # Two actual .tc processes; no Target Service is running yet.
             for _ in range(2):
@@ -112,11 +122,12 @@ def main():
             until('Target Service subscription', lambda: logged('target-service', 'subscribed to observations'))
             # Controlled six-field evidence goes through the real Target Service
             # and DBMS. No precomputed Target is injected in this native check.
-            fixtures = [('7', 59.9505, 30.3095, 0.9), ('17', 59.9495, 30.3125, 0.2),
-                        ('23', 59.95, 30.311, 0.55)]
+            # The places are far apart, so Target Service assigns three targets.
+            fixtures = [('red', 59.9505, 30.3095, 0.9), ('blue', 59.9495, 30.3125, 0.2),
+                        ('unknown', 59.95, 30.311, 0.55)]
             stamp = int(time.time() * 1000)
-            for target_id, latitude, longitude, confidence in fixtures:
-                observation = dict(targetId=target_id, observerId='native-observer', latitude=latitude,
+            for team, latitude, longitude, confidence in fixtures:
+                observation = dict(observerId='native-observer', team=team, latitude=latitude,
                                    longitude=longitude, confidence=confidence, timestamp=stamp)
                 peer.sendall(('PUB observations ' + json.dumps(observation) + '\n').encode())
             accepted = {}
@@ -124,9 +135,9 @@ def main():
                 line = stream.readline()
                 if line.startswith(b'MSG targets.updated '):
                     value = json.loads(line.split(b' ', 2)[2])
-                    if value['targetId'] in {'7', '17', '23'}:
+                    if value['targetId'].startswith('native-observer:'):
                         accepted[value['targetId']] = value
-            for target_id in ['7', '17', '23']:
+            for target_id in accepted:
                 until('Map presented Target ' + target_id,
                       lambda: logged('map', 'map-target-presented ' + target_id))
             time.sleep(0.2)

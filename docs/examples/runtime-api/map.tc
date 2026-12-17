@@ -16,7 +16,7 @@ fun main() {
     }
     if (network == 0) {
         // Six domain fields only: no IPC type. This is a separate send fixture.
-        const observation: String = "{\"targetId\":\"17\",\"observerId\":\"device-1\",\"latitude\":59.9505,\"longitude\":30.311,\"confidence\":0.85,\"timestamp\":1792255200000}";
+        const observation: String = "{\"observerId\":\"device-1\",\"team\":\"red\",\"latitude\":59.9505,\"longitude\":30.311,\"confidence\":0.85,\"timestamp\":1792255200000}";
         network = broker.publish("observations", observation);
     }
     if (network < 0) {

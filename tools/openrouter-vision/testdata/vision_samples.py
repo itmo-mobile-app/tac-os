@@ -104,7 +104,8 @@ def run_one(sample_id, cases, timeout):
         "PASS" if actual == expected else "FAIL"
     )
     print(f"{sample_id}: {label} expected={expected or 'informational'}"
-          f" actual={actual} bbox={result.get('bbox')}")
+          f" actual={actual} bbox={result.get('bbox')}"
+          f" teamColor={result.get('teamColor')}")
     return expected is None or actual == expected
 
 

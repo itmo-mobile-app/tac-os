@@ -122,12 +122,12 @@ type runtimeEventWindow struct {
 	closeRequests <-chan struct{}
 }
 
-func (w *runtimeEventWindow) PollEvents() ([]string, error) {
+func (w *runtimeEventWindow) PollEvents(opts backend.EventOptions) ([]backend.Event, error) {
 	select {
 	case <-w.closeRequests:
-		return []string{"window_close"}, nil
+		return []backend.Event{{Name: "window_close"}}, nil
 	default:
-		return w.observedWindow.Window.PollEvents()
+		return w.observedWindow.Window.PollEvents(opts)
 	}
 }
 

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Share phone location with Map</title>
+<style>
+  :root { color-scheme: light dark; font: 1.1rem/1.5 Roboto, sans-serif; }
+  body { max-width: 32rem; margin: 3rem auto; padding: 0 1.4rem; }
+  button { font: inherit; padding: .7rem 1.2rem; }
+</style>
+<main>
+  <h1>Share phone location with Map</h1>
+  <p>Send this phone’s current position and accuracy over USB to the Map window on your computer.</p>
+  <button id="share" type="button">Share my location once</button>
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+<script>
+  const button = document.getElementById("share");
+  const status = document.getElementById("status");
+
+  async function send(result, message) {
+    try {
+      const response = await fetch(location.pathname, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(result),
+      });
+      if (!response.ok) throw new Error();
+      status.textContent = message;
+    } catch {
+      status.textContent = "The USB session has ended. Run Map again on the computer.";
+    }
+  }
+
+  button.onclick = () => {
+    button.disabled = true;
+    if (!navigator.geolocation) {
+      send({error: "unavailable"}, "Location is unavailable in this browser.");
+      return;
+    }
+    status.textContent = "Waiting for location and permission…";
+    navigator.geolocation.getCurrentPosition(position => {
+      const age = Date.now() - position.timestamp;
+      if (!Number.isFinite(age) || age < -1000 || age > 30000) {
+        send({error: "stale"}, "The phone returned an old location. Run Map again to retry.");
+        return;
+      }
+      const {latitude, longitude, accuracy} = position.coords;
+      send({latitude, longitude, accuracy}, `Location sent. Reported accuracy: ${Math.ceil(accuracy)} m.`);
+    }, error => {
+      const code = {1: "denied", 2: "unavailable", 3: "timeout"}[error.code] || "unavailable";
+      send({error: code}, "Location was not shared. See the Map terminal for details.");
+    }, {enableHighAccuracy: true, maximumAge: 0, timeout: 45000});
+  };
+</script>
+</html>

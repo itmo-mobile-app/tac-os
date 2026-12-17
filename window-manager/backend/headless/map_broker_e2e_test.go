@@ -251,20 +251,20 @@ func TestMapBrokerWindowManagerE2E(t *testing.T) {
 		}
 	}
 	first, second, center := image.Pt(240, 160), image.Pt(720, 480), image.Pt(480, 320)
-	publish(`{"targetId":"17","latitude":59.9505,"longitude":30.3095,"probability":0.9,"lastSeenAt":1792255200000}`)
+	publish(`{"targetId":"17","team":"red","latitude":59.9505,"longitude":30.3095,"probability":0.9,"lastSeenAt":1792255200000}`)
 	waitMapBroker(t, "first actual marker", func() bool { return nearColor(pixel(first), color.RGBA{R: 200, G: 85, B: 63, A: 255}) })
-	publish(`{"targetId":"17","latitude":59.9495,"longitude":30.3125,"probability":0.2,"lastSeenAt":1792255200001}`)
+	publish(`{"targetId":"17","team":"red","latitude":59.9495,"longitude":30.3125,"probability":0.2,"lastSeenAt":1792255200001}`)
 	waitMapBroker(t, "moved and faded marker, with old pixels erased", func() bool {
 		return nearColor(pixel(second), color.RGBA{R: 231, G: 182, B: 172, A: 255}) && pixel(first) == backgroundAt(first)
 	})
-	publish(`{"targetId":"18","latitude":59.9500,"longitude":30.3110,"probability":0.55,"lastSeenAt":1792255200002}`)
+	publish(`{"targetId":"18","team":"red","latitude":59.9500,"longitude":30.3110,"probability":0.55,"lastSeenAt":1792255200002}`)
 	waitMapBroker(t, "second independent target", func() bool { return nearColor(pixel(center), color.RGBA{R: 216, G: 133, B: 117, A: 255}) })
-	publish(`{"targetId":"17","latitude":59.9500,"longitude":30.3110,"probability":2,"lastSeenAt":1792255200003}`)
+	publish(`{"targetId":"17","team":"red","latitude":59.9500,"longitude":30.3110,"probability":2,"lastSeenAt":1792255200003}`)
 	waitMapBroker(t, "invalid Target rejection", func() bool { return strings.Contains(m.logs.String(), "Ignored invalid Target") })
 	if !nearColor(pixel(second), color.RGBA{R: 231, G: 182, B: 172, A: 255}) {
 		t.Fatal("invalid message changed the marker")
 	}
-	publish(`{"targetId":"17","latitude":59.9520,"longitude":30.3110,"probability":0.2,"lastSeenAt":1792255200004}`)
+	publish(`{"targetId":"17","team":"red","latitude":59.9520,"longitude":30.3110,"probability":0.2,"lastSeenAt":1792255200004}`)
 	waitMapBroker(t, "outside target removed from the frame", func() bool { return pixel(second) == backgroundAt(second) })
 	w.mu.Lock()
 	lastFrame := append([]byte(nil), w.front.Pix...)

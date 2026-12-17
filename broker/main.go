@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -138,8 +139,24 @@ func (b *broker) serve(listener net.Listener) error {
 	}
 }
 
+func validateHost(host string) error {
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !ip.Is4() || (!ip.IsLoopback() && !ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast()) {
+		return errors.New("expected a single local IPv4 address")
+	}
+	return nil
+}
+
 func main() {
-	flag.Usage = func() { fmt.Fprintf(os.Stderr, "Usage: %s <port>\n", os.Args[0]) }
+	var host string
+	flag.Func("host", "bind to one local IPv4 address", func(value string) error {
+		if err := validateHost(value); err != nil {
+			return err
+		}
+		host = value
+		return nil
+	})
+	flag.Usage = func() { fmt.Fprintf(os.Stderr, "Usage: %s [-host IPv4] <port>\n", os.Args[0]) }
 	flag.Parse()
 	if flag.NArg() != 1 {
 		flag.Usage()
@@ -150,7 +167,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "port must be an integer from 1 to 65535")
 		os.Exit(2)
 	}
-	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	listener, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		log.Fatal(err)
 	}

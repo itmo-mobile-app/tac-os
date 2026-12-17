@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live phone position</title>
+<style>
+  :root { color-scheme: light dark; font: 1.1rem/1.5 Roboto, sans-serif; }
+  body { max-width: 32rem; margin: 1.5rem auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.55rem; margin: .2rem 0; }
+  #port { font-size: .9rem; font-variant-numeric: tabular-nums; }
+  button { font: inherit; padding: .7rem .75rem; background: transparent; color: inherit;
+           border: 1px solid #87999e; border-radius: .55rem; }
+  button:enabled { color: white; background: #006858; border-color: #006858; }
+  button:disabled { opacity: .6; }
+  input { width: 1.15rem; height: 1.15rem; margin: 0 .45rem 0 0; vertical-align: middle; accent-color: #006858; }
+  #compass { font-size: 1.3rem; font-weight: bold; }
+</style>
+<main>
+  <div id="port"></div>
+  <h1>Live phone position</h1>
+  <p>Share this phone's location and camera direction with your Map window over USB. Keep this page visible while sharing.</p>
+  <p><label><input id="awake" type="checkbox">Keep screen on while sharing</label></p>
+  <p id="awakeInfo" role="status" hidden></p>
+  <button id="start" type="button">Start sharing</button>
+  <button id="stop" type="button" disabled>Stop sharing</button>
+  <p id="status" role="status" aria-live="polite"></p>
+  <p id="compass" hidden></p>
+  <p>Hold the phone upright with the rear camera facing the scene. The compass shows the direction the rear camera faces.</p>
+</main>
+<script>
+  const start = document.getElementById("start");
+  const stop = document.getElementById("stop");
+  const status = document.getElementById("status");
+  const compass = document.getElementById("compass");
+  document.getElementById("port").textContent = "Map · USB port " + location.port;
+  const awake = document.getElementById("awake");
+  const awakeInfo = document.getElementById("awakeInfo");
+  let screenLock = null;
+  let lockRequest = 0;
+  let watch = null;
+  let heartbeat = null;
+  let generation = 0;
+  let sequence = 0;
+  let inFlight = false;
+  let pending = null;
+  let reconnecting = false;
+  let latestTimestamp = -1;
+  let refreshing = false;
+  let nextRefresh = 0;
+  let compassTimer = null;
+  let sample = null;
+  let headingSent = null;
+  let headingBusy = false;
+  let headingPaused = false;
+  let hasFix = false;
+  const locationOptions = {enableHighAccuracy: true, maximumAge: 0, timeout: 15000};
+
+  function releaseScreen() {
+    ++lockRequest;
+    if (screenLock) screenLock.release().catch(() => {});
+    screenLock = null;
+    awakeInfo.hidden = true;
+  }
+
+  function lockUnavailable() {
+    awake.checked = false;
+    awakeInfo.hidden = false;
+    awakeInfo.textContent = "Screen may turn off. Keep this tab visible for sharing.";
+  }
+
+  async function updateScreen() {
+    releaseScreen();
+    if (!awake.checked || !start.disabled || document.hidden || reconnecting) return;
+    const request = lockRequest;
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      if (request !== lockRequest) {
+        await lock.release();
+        return;
+      }
+      screenLock = lock;
+      lock.addEventListener("release", () => {
+        if (screenLock === lock) {
+          screenLock = null;
+          lockUnavailable();
+        }
+      });
+    } catch {
+      if (request === lockRequest) lockUnavailable();
+    }
+  }
+  awake.onchange = updateScreen;
+
+  function event(fields) {
+    // Monotonic across callbacks. A new page starts with its own current time.
+    sequence = Math.max(sequence + 1, Date.now() * 1000);
+    return {...fields, sequence};
+  }
+
+  function post(update, keepalive = false) {
+    if (update.status === "fix" || update.status === "heartbeat") {
+      headingSent = currentHeading();
+      if (headingSent !== null) {
+        update = {...update, headingDeg: headingSent, headingAgeMs: Date.now() - sample.time};
+      }
+    }
+    return fetch(location.pathname, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(update),
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+      keepalive,
+    });
+  }
+
+  // Bearing of the rear camera axis (the device -z axis) in whole degrees clockwise from north,
+  // from absolute W3C Z-X'-Y'' angles. Null when the camera looks more than 30 degrees up or down.
+  function cameraAzimuth(alpha, beta, gamma) {
+    const rad = Math.PI / 180;
+    const [a, b, g] = [alpha * rad, beta * rad, gamma * rad];
+    const east = -Math.cos(a) * Math.sin(g) - Math.sin(a) * Math.sin(b) * Math.cos(g);
+    const north = -Math.sin(a) * Math.sin(g) + Math.cos(a) * Math.sin(b) * Math.cos(g);
+    const up = -Math.cos(b) * Math.cos(g);
+    if (Math.abs(up) > 0.5) return null;
+    return Math.round(Math.atan2(east, north) / rad + 360) % 360;
+  }
+
+  function orientation({absolute, alpha, beta, gamma}) {
+    if (absolute !== true || ![alpha, beta, gamma].every(Number.isFinite) || alpha < 0 || alpha >= 360) return;
+    const degrees = cameraAzimuth(alpha, beta, gamma);
+    sample = degrees === null ? null : {degrees, time: Date.now()};
+  }
+
+  function currentHeading() {
+    const now = Date.now();
+    return hasFix && now - latestTimestamp < 30000 && sample && now >= sample.time && now - sample.time < 5000
+      ? sample.degrees : null;
+  }
+
+  async function showCompass() {
+    const heading = currentHeading();
+    compass.textContent = heading === null ? "Compass unavailable" : "Compass " + heading + "°";
+    if (!hasFix || heading === headingSent || reconnecting || pending || inFlight || headingBusy || headingPaused) return;
+    const delta = Math.abs(heading - headingSent);
+    if (heading !== null && headingSent !== null && Math.min(delta, 360 - delta) < 3) return;
+    // A best-effort heartbeat never holds the GPS queue or retries on its own.
+    const current = generation;
+    headingBusy = true;
+    try {
+      const reply = await post(event({status: "heartbeat"}));
+      if (current === generation && !reply.ok) headingPaused = true;
+    } catch {
+      if (current === generation) headingPaused = true;
+    } finally {
+      if (current === generation) headingBusy = false;
+    }
+  }
+
+  function finish(message, lastStatus) {
+    ++generation;
+    releaseScreen();
+    if (watch !== null) navigator.geolocation.clearWatch(watch);
+    watch = null;
+    clearInterval(heartbeat);
+    heartbeat = null;
+    clearInterval(compassTimer);
+    window.removeEventListener("deviceorientationabsolute", orientation);
+    compass.hidden = true;
+    sample = headingSent = null;
+    headingBusy = headingPaused = hasFix = false;
+    pending = null;
+    reconnecting = false;
+    refreshing = false;
+    nextRefresh = 0;
+    start.disabled = false;
+    stop.disabled = true;
+    status.textContent = message;
+    if (lastStatus) post(event({status: lastStatus}), true).catch(() => {});
+  }
+
+  async function flush(retry = false) {
+    if (inFlight || pending === null || (reconnecting && !retry)) return;
+    inFlight = true;
+    const current = generation;
+    const update = pending;
+    pending = null;
+    if (update.status === "fix") {
+      update.ageMs = Date.now() - update.timestamp;
+      if (!Number.isFinite(update.ageMs) || update.ageMs < 0 || update.ageMs >= 30000) {
+        update.status = "stale";
+        delete update.latitude;
+        delete update.longitude;
+        delete update.accuracy;
+        hasFix = false;
+      }
+    }
+    try {
+      const reply = await post(update);
+      if (current !== generation) return;
+      if (reply.status >= 400 && reply.status < 500 && reply.status !== 408 && reply.status !== 429) {
+        finish("Map rejected this request. Open the current phone link for your Map window.");
+        return;
+      }
+      if (!reply.ok) throw new Error();
+      headingPaused = false;
+      if (update.status === "fix" && hasFix && Date.now() - latestTimestamp < 30000) {
+        status.textContent = "Sharing. Reported accuracy: " + Math.ceil(update.accuracy) + " m.";
+      } else if (reconnecting) {
+        status.textContent = "USB reconnected. Waiting for a fresh reading…";
+      }
+      if (reconnecting) {
+        // The last POST might have arrived before its reply was lost. Ask
+        // for a new sample even if retrying that POST returned success.
+        requestFix(current);
+        reconnecting = false;
+        updateScreen();
+      }
+    } catch {
+      if (current !== generation) return;
+      reconnecting = true;
+      releaseScreen();
+      status.textContent = "Reconnecting to Map over USB… Keep this page visible.";
+      // Retry on the next heartbeat. A newer reading supersedes this one.
+      if (pending === null || pending.status === "heartbeat") pending = update;
+    } finally {
+      inFlight = false;
+      flush();
+    }
+  }
+
+  function queue(fields) {
+    const tick = fields.status === "heartbeat";
+    if (!tick || pending === null) pending = event(fields);
+    flush(tick);
+  }
+
+  function queuePosition(current, position) {
+    if (current !== generation || document.hidden || position.timestamp <= latestTimestamp) return;
+    latestTimestamp = position.timestamp;
+    hasFix = true;
+    const {latitude, longitude, accuracy} = position.coords;
+    queue({status: "fix", timestamp: position.timestamp, latitude, longitude, accuracy});
+  }
+
+  function requestFix(current) {
+    if (refreshing || document.hidden || Date.now() < nextRefresh) return;
+    refreshing = true;
+    nextRefresh = Date.now() + 6000;
+    navigator.geolocation.getCurrentPosition(position => {
+      if (current !== generation) return;
+      refreshing = false;
+      queuePosition(current, position);
+    }, error => {
+      if (current !== generation) return;
+      refreshing = false;
+      if (error.code === 1) finish("Location permission denied. Allow location to share again.", "denied");
+    }, locationOptions);
+  }
+
+  function heartbeatTick(current, startedAt) {
+    if (current !== generation || document.hidden) return;
+    // A stationary phone may stop reporting changes. Only a genuinely new
+    // reading can extend the lifetime of the position on the map.
+    // The watch can time out before it delivers even one reading.
+    const age = Date.now() - (latestTimestamp < 0 ? startedAt : latestTimestamp);
+    if (age >= 30000) {
+      hasFix = false;
+      sample = null;
+      compass.textContent = "Compass unavailable";
+      if (!reconnecting) status.textContent = "Waiting for a fresh reading…";
+    }
+    queue({status: "heartbeat"});
+    if (age >= 24000 && !reconnecting) requestFix(current);
+  }
+
+  start.onclick = () => {
+    if (start.disabled) return;
+    if (!navigator.geolocation) {
+      finish("Location is unavailable in this browser.", "unavailable");
+      return;
+    }
+    const current = ++generation;
+    latestTimestamp = -1;
+    start.disabled = true;
+    stop.disabled = false;
+    updateScreen();
+    status.textContent = "Waiting for location and permission…";
+    compass.hidden = false;
+    compass.textContent = "Compass unavailable";
+    queue({status: "waiting"});
+    const startedAt = Date.now();
+    heartbeat = setInterval(() => heartbeatTick(current, startedAt), 3000);
+    watch = navigator.geolocation.watchPosition(position => queuePosition(current, position), error => {
+      if (current !== generation) return;
+      if (error.code === 1) {
+        finish("Location permission denied. Allow location to share again.", "denied");
+      } else if (error.code === 2) {
+        finish("Phone location is unavailable. Check Android's location settings.", "unavailable");
+      } else {
+        hasFix = false;
+        sample = null;
+        if (!reconnecting) status.textContent = "Waiting for a fresh reading…";
+        queue({status: "stale"});
+      }
+    }, locationOptions);
+    window.addEventListener("deviceorientationabsolute", orientation);
+    compassTimer = setInterval(showCompass, 250);
+    // Compass permission is independent of GPS and may be unsupported.
+    try {
+      window.DeviceOrientationEvent?.requestPermission?.(true).catch(() => {});
+    } catch {}
+  };
+
+  function stopSharing() {
+    if (!stop.disabled) finish("Sharing stopped.", "stopped");
+  }
+  stop.onclick = stopSharing;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stopSharing();
+  });
+  window.addEventListener("pagehide", stopSharing);
+</script>
+</html>

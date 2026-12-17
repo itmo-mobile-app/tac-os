@@ -53,7 +53,7 @@ bytecode. Omitted config fields use the Runtime defaults.
 | --- | --- |
 | `ipcSocket` | String path shared by the Analyzer and Map of one client |
 | `wmSocket`, `wmEventSocket` | String paths to that client's Window Manager |
-| `cameraHelper`, `cameraFakeMode` | String settings for the Runtime camera helper |
+| `cameraPreviewSource` | Optional string selecting a local UVC device or the explicit `test-pattern` source for `camera.preview()` |
 | `position` | Object with numeric `latitude` and `longitude` for the fixed device provider |
 | `heading` | Numeric azimuth in degrees for the fixed device provider |
 | `app` | JSON object accessible through `runtime.launchConfig()` |
@@ -62,6 +62,12 @@ Analyzer reads `observerId` from `app`. Map reads `brokerHost` (numeric IP
 address), `brokerPort` and `image` (path accessible to its WM) from `app`.
 The configured two-client scenario uses separate IPC paths and separate WM
 instances. Each instance owns one `map` window.
+
+A launcher using `runtime.pollHostUpdate`, `runtime.sendHostAction` or
+`runtime.sendHostActionWait` passes
+a connected Unix `SOCK_SEQPACKET` endpoint as the VM's standard input. Host
+updates and app actions use opposite directions of the same socket. See the
+[Runtime host channel contract](runtime-api.md#application-launch-configuration-149).
 
 ## Verification
 

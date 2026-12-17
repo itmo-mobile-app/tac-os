@@ -88,14 +88,24 @@ void arrays(Runtime& r) {
 }
 
 void objects(Runtime& r) {
+    const Value existing = r.call("json.hasKey", {S(R"({"\u006b":""})"), S("k")});
+    check(existing.kind == ValueKind::Int && existing.int_value == 1, "decoded existing key");
+    check(r.call("json.hasKey", {S(R"({"K":0})"), S("k")}).int_value == 0, "case-sensitive missing key");
+    check(r.call("json.hasKey", {S("{}"), S("mode")}).int_value == 0, "missing optional setting");
+    rejects(r, "json.hasKey", {S(R"({"k":1,"other":null})"), S("k")}, "field 'other'", "validates whole object");
+    rejects(r, "json.hasKey", {S(R"({"":1,"":2})"), S("")}, "duplicate key ''", "duplicate empty key");
+    rejects(r, "json.hasKey", {S("{"), S("mode")}, "malformed JSON", "invalid source");
+    rejects(r, "json.hasKey", {S("{}"), S(std::string(65537, 'k'))}, "exceeds 65536", "oversized key");
+
     const std::string target =
-        "{\"targetId\":\"17\",\"latitude\":59.9505,\"longitude\":30.311,"
-        "\"probability\":0.85,\"lastSeenAt\":1800000000100}";
+        "{\"targetId\":\"phone-A:1800000000100\",\"team\":\"red\",\"latitude\":59.9505,"
+        "\"longitude\":30.311,\"probability\":0.85,\"lastSeenAt\":1800000000100}";
     const std::string reordered =
         " {\"lastSeenAt\":1800000000100,\n\"probability\":0.85,\"longitude\":30.311,"
-        "\t\"latitude\":59.9505,\"targetId\":\"17\"} ";
+        "\t\"latitude\":59.9505,\"team\":\"red\",\"targetId\":\"phone-A:1800000000100\"} ";
     for (const auto& payload : {target, reordered}) {
-        check(str(r, "json.getString", {S(payload), S("targetId")}) == "17", "targetId");
+        check(str(r, "json.getString", {S(payload), S("targetId")}) == "phone-A:1800000000100", "targetId");
+        check(str(r, "json.getString", {S(payload), S("team")}) == "red", "team");
         check(get_float(r, payload, "latitude") == 59.9505, "latitude");
         check(get_float(r, payload, "longitude") == 30.311, "longitude");
         check(get_float(r, payload, "probability") == 0.85, "probability");
@@ -176,11 +186,11 @@ void limits(Runtime& r) {
 
 void recoverable_validation(Runtime& r) {
     const std::string observation =
-        R"({"targetId":"17","observerId":"device-1","latitude":59.9505,"longitude":30.311,"confidence":0.85,"timestamp":9007199254740993})";
+        R"({"observerId":"device-1","team":"red","latitude":59.9505,"longitude":30.311,"confidence":0.85,"timestamp":9007199254740993})";
     const std::string ipc =
-        R"({"type":"OBSERVATION","targetId":"17","observerId":"device-1","latitude":59.9505,"longitude":30.311,"confidence":0.85,"timestamp":9007199254740993})";
+        R"({"type":"OBSERVATION","observerId":"device-1","team":"red","latitude":59.9505,"longitude":30.311,"confidence":0.85,"timestamp":9007199254740993})";
     const std::string target =
-        R"({"targetId":"17","latitude":59.9505,"longitude":30.311,"probability":0.85,"lastSeenAt":9007199254740993})";
+        R"({"targetId":"17","team":"red","latitude":59.9505,"longitude":30.311,"probability":0.85,"lastSeenAt":9007199254740993})";
     auto accepted = [&](const std::string& name, const std::string& source, bool ipc_mode = false) {
         const std::vector<Value> args = name == "json.validateObservation"
             ? std::vector<Value>{S(source), I(ipc_mode ? 1 : 0)}
@@ -193,25 +203,41 @@ void recoverable_validation(Runtime& r) {
     check(accepted("json.validateObservation", observation) == 1, "valid Broker Observation");
     check(accepted("json.validateObservation", ipc, true) == 1, "valid IPC Observation");
     check(accepted("json.validateTarget", target) == 1, "valid Target");
+    std::string longest_observer = observation;
+    longest_observer.replace(longest_observer.find("device-1"), 8, std::string(64, 'o'));
+    check(accepted("json.validateObservation", longest_observer) == 1, "64-byte observerId");
+    std::string longest_target = target;
+    longest_target.replace(longest_target.find("\"17\""), 4, "\"" + std::string(128, 't') + "\"");
+    check(accepted("json.validateTarget", longest_target) == 1, "128-byte targetId");
+    for (const std::string team : {"blue", "unknown"}) {
+        std::string observation_team = observation;
+        observation_team.replace(observation_team.find("\"red\""), 5, "\"" + team + "\"");
+        check(accepted("json.validateObservation", observation_team) == 1, "team " + team);
+    }
     const std::string reordered =
-        R"({"lastSeenAt":9007199254740993,"probability":0.85,"longitude":30.311,"latitude":59.9505,"targetId":"17"})";
+        R"({"lastSeenAt":9007199254740993,"probability":0.85,"longitude":30.311,"latitude":59.9505,"team":"red","targetId":"17"})";
     check(accepted("json.validateTarget", reordered) == 1, "reordered keys");
     check(accepted("json.validateObservation", ipc) == 0, "IPC type disallowed on Broker");
     check(accepted("json.validateObservation", observation, true) == 0, "IPC type required");
 
     const std::vector<std::string> bad_target = {
-        "", "{", "[]", R"({"targetId":"17","latitude":59.9505})",
-        R"({"targetId":"17","latitude":59.9505,"longitude":30.311,"probability":0.85,"lastSeenAt":1,"extra":0})",
-        R"({"targetId":"17","targetId":"18","latitude":59.9505,"longitude":30.311,"probability":0.85,"lastSeenAt":1})",
-        R"({"targetId":"17","latitude":"59.95","longitude":30.311,"probability":0.85,"lastSeenAt":1})",
-        R"({"targetId":"17","latitude":91,"longitude":30.311,"probability":0.85,"lastSeenAt":1})",
-        R"({"targetId":"17","latitude":59.95,"longitude":-181,"probability":0.85,"lastSeenAt":1})",
-        R"({"targetId":"17","latitude":59.95,"longitude":30.311,"probability":1.01,"lastSeenAt":1})",
-        R"({"targetId":"17","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":1.0})",
-        R"({"targetId":"17","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":9223372036854775808})",
-        R"({"targetId":"","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":1})",
-        R"({"targetId":"17","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":null})",
-        R"({"targetId":"17","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":1e9999})",
+        "", "{", "[]", R"({"targetId":"17","team":"red","latitude":59.9505})",
+        R"({"targetId":"17","team":"red","latitude":59.9505,"longitude":30.311,"probability":0.85,"lastSeenAt":1,"extra":0})",
+        R"({"targetId":"17","targetId":"18","team":"red","latitude":59.9505,"longitude":30.311,"probability":0.85,"lastSeenAt":1})",
+        R"({"targetId":"17","team":"red","latitude":"59.95","longitude":30.311,"probability":0.85,"lastSeenAt":1})",
+        R"({"targetId":"17","team":"red","latitude":91,"longitude":30.311,"probability":0.85,"lastSeenAt":1})",
+        R"({"targetId":"17","team":"red","latitude":59.95,"longitude":-181,"probability":0.85,"lastSeenAt":1})",
+        R"({"targetId":"17","team":"red","latitude":59.95,"longitude":30.311,"probability":1.01,"lastSeenAt":1})",
+        R"({"targetId":"17","team":"red","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":1.0})",
+        R"({"targetId":"17","team":"red","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":9223372036854775808})",
+        R"({"targetId":"","team":"red","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":1})",
+        R"({"targetId":"17","team":"red","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":null})",
+        R"({"targetId":"17","team":"red","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":1e9999})",
+        R"({"targetId":"17","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":1})",
+        R"({"targetId":"17","team":"green","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":1})",
+        R"({"targetId":"17","team":null,"latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":1})",
+        R"({"targetId":")" + std::string(129, 't') +
+            R"(","team":"red","latitude":59.95,"longitude":30.311,"probability":0.85,"lastSeenAt":1})",
         target + " garbage", target + " ",
     };
     for (std::size_t i = 0; i < bad_target.size(); ++i) {
@@ -227,12 +253,17 @@ void recoverable_validation(Runtime& r) {
     check(accepted("json.validateTarget", target + std::string(1, '\xff')) == 0,
           "invalid UTF-8 returns 0");
     const std::vector<std::string> bad_observation = {
-        R"({"type":"WRONG","targetId":"17","observerId":"x","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1})",
-        R"({"type":"OBSERVATION","targetId":"x17","observerId":"x","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1})",
-        R"({"type":"OBSERVATION","targetId":"17","observerId":"","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1})",
-        R"({"type":"OBSERVATION","targetId":"17","observerId":"x","latitude":0,"longitude":0,"confidence":1.1,"timestamp":1})",
-        R"({"type":"OBSERVATION","targetId":"17","observerId":"x","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1,"distance":3})",
-        R"({"type":"OBSERVATION","targetId":"17","observerId":"x","latitude":0,"longitude":0,"confidence":0.9,"timestamp":true})",
+        R"({"type":"WRONG","observerId":"x","team":"red","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1})",
+        R"({"type":"OBSERVATION","targetId":"17","observerId":"x","team":"red","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1})",
+        R"({"type":"OBSERVATION","observerId":"x","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1})",
+        R"({"type":"OBSERVATION","observerId":"x","team":"Red","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1})",
+        R"({"type":"OBSERVATION","observerId":"x","team":1,"latitude":0,"longitude":0,"confidence":0.9,"timestamp":1})",
+        R"({"type":"OBSERVATION","observerId":"","team":"red","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1})",
+        R"({"type":"OBSERVATION","observerId":")" + std::string(65, 'o') +
+            R"(","team":"red","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1})",
+        R"({"type":"OBSERVATION","observerId":"x","team":"red","latitude":0,"longitude":0,"confidence":1.1,"timestamp":1})",
+        R"({"type":"OBSERVATION","observerId":"x","team":"red","latitude":0,"longitude":0,"confidence":0.9,"timestamp":1,"distance":3})",
+        R"({"type":"OBSERVATION","observerId":"x","team":"red","latitude":0,"longitude":0,"confidence":0.9,"timestamp":true})",
     };
     for (std::size_t i = 0; i < bad_observation.size(); ++i) {
         check(accepted("json.validateObservation", bad_observation[i], true) == 0,
@@ -276,7 +307,7 @@ int main() {
     Runtime runtime(sink);
     for (const auto& [name, arity] : std::vector<std::pair<std::string, int>>{
              {"json.arrayLength", 1}, {"json.arrayObject", 2}, {"json.getInt", 2},
-             {"json.getFloat", 2}, {"json.getString", 2}, {"json.quote", 1},
+             {"json.hasKey", 2}, {"json.getFloat", 2}, {"json.getString", 2}, {"json.quote", 1},
              {"text.concat", 2}, {"text.fromInt", 1}, {"text.fromFloat", 1},
              {"json.validateObservation", 2}, {"json.validateTarget", 1}}) {
         check(runtime.has_function(name, static_cast<std::uint8_t>(arity)), name + " registered");

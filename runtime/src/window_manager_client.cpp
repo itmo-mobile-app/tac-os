@@ -175,8 +175,8 @@ std::string receive_line(int fd, Clock::time_point deadline) {
   }
 }
 
-void send_request_with_deadline(const std::string &socket_path,
-                                const nlohmann::json &request) {
+nlohmann::json send_request_with_deadline(const std::string &socket_path,
+                                          const nlohmann::json &request) {
   if (socket_path.empty() ||
       socket_path.size() >= sizeof(sockaddr_un::sun_path) ||
       socket_path.find('\0') != std::string::npos) {
@@ -203,7 +203,7 @@ void send_request_with_deadline(const std::string &socket_path,
 
   const auto response = receive_line(socket.fd, deadline);
 
-  const auto parsed = nlohmann::json::parse(response, nullptr, false);
+  auto parsed = nlohmann::json::parse(response, nullptr, false);
 
   if (!parsed.is_object() || !parsed.contains("ok") ||
       !parsed["ok"].is_boolean()) {
@@ -218,6 +218,7 @@ void send_request_with_deadline(const std::string &socket_path,
     }
     throw RuntimeError(diagnostic);
   }
+  return parsed;
 }
 
 } // namespace
@@ -248,9 +249,9 @@ void send_window_manager_command(const std::string &socket_path,
   send_request_with_deadline(socket_path, request);
 }
 
-void send_window_manager_request(const std::string &socket_path,
-                                 const nlohmann::json &request) {
-  send_request_with_deadline(socket_path, request);
+nlohmann::json send_window_manager_request(const std::string &socket_path,
+                                           const nlohmann::json &request) {
+  return send_request_with_deadline(socket_path, request);
 }
 
 } // namespace tacos::runtime::detail

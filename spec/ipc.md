@@ -1,9 +1,10 @@
 # IPC specification
 
-Status: approved for the initial Analyzer-to-Map Observation message (issue #59).
+Status: approved for the initial Analyzer-to-Map Observation message (issue #59); the #187
+field changes (`team` added, `targetId` removed, bounded `observerId`) were approved on 16 December 2026.
 
 This defines application IPC between two separate VM processes: Analyzer sends a finished
-`Observation` to Map. The private Runtime-to-Go detector IPC is a different contract (issue #60).
+`Observation` to Map.
 
 ## Transport
 
@@ -26,14 +27,14 @@ This defines application IPC between two separate VM processes: Analyzer sends a
 
 ## Message: `OBSERVATION`
 
-Analyzer computes geographic coordinates from detector angle/distance and device
+Analyzer computes geographic coordinates from the image angle/distance and device
 position/orientation before producing an `Observation`. Map does not recalculate coordinates.
 
 ```json
 {
   "type": "OBSERVATION",
-  "targetId": "17",
   "observerId": "device-1",
+  "team": "red",
   "latitude": 59.9505,
   "longitude": 30.311,
   "confidence": 0.85,
@@ -46,23 +47,21 @@ The on-wire representation must be serialized on one line, followed by `\n`.
 | Field | JSON type | Validation |
 | --- | --- | --- |
 | `type` | string | Exactly `"OBSERVATION"` |
-| `targetId` | string | Nonempty, decimal ArUco marker ID string |
-| `observerId` | string | Nonempty client/device ID; ID allocation remains unspecified |
+| `observerId` | string | Client/device ID of 1–64 UTF-8 bytes; ID allocation remains unspecified |
+| `team` | string | Exactly `"red"`, `"blue"` or `"unknown"` |
 | `latitude` | number | Finite WGS84 degrees, -90 to 90 inclusive |
 | `longitude` | number | Finite WGS84 degrees, -180 to 180 inclusive |
 | `confidence` | number | Finite value 0.0 to 1.0 inclusive |
 | `timestamp` | integer | Unix milliseconds |
 
 `Observation.confidence` represents the reliability of **one local observation**, as
-assigned by Analyzer. The Go detector prototype does not emit a confidence score;
-the production policy for this value is a separate open question. A synthetic
+assigned by Analyzer from the image distance (see `analyzer-observation.md`). A synthetic
 test fixture may supply a valid example value but does not define that policy.
 
-`Target.probability` is different: Target Service will aggregate independent
-observations of the same target, accounting for coordinate agreement and age.
-The aggregation/time-decay formula is not specified in this IPC contract.
+`Target.probability` is different: Target Service aggregates observations of the
+same team near one place into one target (see `target-aggregation.md`).
 
-`relativeAngle` and `distance` belong to the local detector/Analyzer workflow and
+`relativeAngle` and `distance` belong to the local Analyzer workflow and
 are not sent to Map; global coordinates take their place.
 
 ## Map-to-Broker forwarding
@@ -71,7 +70,7 @@ Map forwards the same six-field domain `Observation` to Broker topic `observatio
 using `spec/broker-protocol.md`, stripping only the IPC `type` field:
 
 ```text
-PUB observations {"targetId":"17","observerId":"device-1","latitude":59.9505,"longitude":30.311,"confidence":0.85,"timestamp":1792255200000}
+PUB observations {"observerId":"device-1","team":"red","latitude":59.9505,"longitude":30.311,"confidence":0.85,"timestamp":1792255200000}
 ```
 
 The broker JSON payload must contain exactly the six `Observation` fields from
@@ -95,7 +94,8 @@ The following modifications to that example must be rejected:
 - `type` set to `"TARGET_DETECTED"` or any other unrecognized value;
 - `confidence` set to `1.2` or `"0.85"`;
 - `latitude` set to `91` or `longitude` to `-181`;
-- empty `targetId`, missing `observerId`, or added `distance`;
+- `team` set to `"green"` or `null`, a `targetId` key, missing `observerId`, a 65-byte
+  `observerId`, or added `distance`;
 - invalid JSON.
 
 This is a **wire contract**. The current `.tc` language/VM cannot yet compute

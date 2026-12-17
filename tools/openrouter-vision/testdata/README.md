@@ -54,6 +54,6 @@ Confirm those permissions and any applicable consent requirements
 before running. No photo or API key is sent by the normal GitHub CI.
 
 The present/absent values in expected.json are initial labels for a
-person visible, not identification as an opponent or proof of an ArUco ID.
+person visible, not identification as an opponent.
 Bounding-box geometry needs a separate human visual review; valid
 normalized numbers alone do not prove localization accuracy.

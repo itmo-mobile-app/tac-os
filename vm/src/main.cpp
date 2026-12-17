@@ -35,8 +35,7 @@ json read_config(const char* path) {
 void run_configured(const char* program, const json& config) {
     using namespace tacos::runtime;
     CameraOptions camera;
-    camera.helper_path = config.value("cameraHelper", camera.helper_path);
-    camera.fake_mode = config.value("cameraFakeMode", camera.fake_mode);
+    camera.preview_source = config.value("cameraPreviewSource", std::string{});
 
     DeviceOptions device;
     if (config.contains("position")) {

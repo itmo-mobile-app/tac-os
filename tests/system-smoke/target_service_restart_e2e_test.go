@@ -37,10 +37,11 @@ func TestTargetServiceRestartE2E(t *testing.T) {
 	}
 	service := launch("1h")
 	stamp := time.Now().UnixMilli()
-	first, at := f.awaitTarget("17", func() { f.publish(observation("17", "one", 0.8, stamp)) })
+	id := targetID("one", stamp)
+	first, at := f.awaitTarget(id, func() { f.publish(observation("one", "red", 0.8, stamp)) })
 	checkTarget(t, first, at, stamp, 0.8)
-	f.publish(observation("17", "two", 0.6, stamp))
-	both, at := f.nextTarget("17", acceptanceWait, func(v wireTarget) bool { return v.Probability > first.Probability })
+	f.publish(observation("two", "red", 0.6, stamp))
+	both, at := f.nextTarget(id, acceptanceWait, func(v wireTarget) bool { return v.Probability > first.Probability })
 	checkTarget(t, both, at, stamp, 0.8, 0.6)
 	f.stopForRestart(service)
 	f.stopForRestart(db)
@@ -50,10 +51,14 @@ func TestTargetServiceRestartE2E(t *testing.T) {
 	startTacticalDBMS(f, b.dbms, data)
 	service = launch("100ms")
 
-	restored, at := f.nextTarget("17", acceptanceWait, nil)
+	restored, at := f.nextTarget(id, acceptanceWait, nil)
 	checkTarget(t, restored, at, stamp, 0.8, 0.6)
-	f.publish(observation("17", "one", 1, stamp))
-	f.publish(observation("17", "two", 1, stamp-1))
+	if restored.Team != "red" {
+		t.Fatalf("restored Target lost its team: %+v", restored)
+	}
+	// Replays are assigned to the restored target and suppressed there.
+	f.publish(observation("one", "red", 1, stamp))
+	f.publish(observation("two", "red", 1, stamp-1))
 	f.observe(350*time.Millisecond, func(v wireTarget, at time.Time) {
 		checkTarget(t, v, at, stamp, 0.8, 0.6)
 	})
@@ -68,8 +73,8 @@ func TestTargetServiceRestartE2E(t *testing.T) {
 	}
 
 	fresh := time.Now().UnixMilli()
-	f.publish(observation("17", "three", 0.9, fresh))
-	updated, _ := f.nextTarget("17", acceptanceWait, func(v wireTarget) bool { return v.LastSeenAt == fresh })
+	f.publish(observation("three", "red", 0.9, fresh))
+	updated, _ := f.nextTarget(id, acceptanceWait, func(v wireTarget) bool { return v.LastSeenAt == fresh })
 	if updated.Probability <= restored.Probability {
 		t.Fatalf("fresh independent evidence did not increase probability: %+v", updated)
 	}

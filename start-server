@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Run the TAC-OS central services on one Linux computer."""
+
+import argparse
+from ipaddress import IPv4Address
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+ROOT = Path(__file__).resolve().parent
+BUILD = Path(os.environ.get("TACOS_BUILD_DIR") or ROOT / "build/platform-check").resolve()
+DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+
+
+def forward_logs(process, marker, ready):
+    with process.stdout:
+        for line in process.stdout:
+            print(line, file=sys.stderr, end="", flush=True)
+            if marker in line:
+                ready.set()
+
+
+def run(host, port, data, directory):
+    socket = directory / "db.sock"
+    address = f"{host}:{port}"
+    services = [
+        ("DBMS", [BUILD / "server/dbms/tacdb-server", "-socket", socket, "-data", data], f"Listening on {socket}"),
+        ("Broker", [BUILD / "broker", "-host", host, str(port)], f"Broker listening on {address}"),
+        ("Target Service", [BUILD / "target-service", "-broker", address, "-dbms", socket], "subscribed to observations"),
+    ]
+    for _, command, _ in services:
+        if not command[0].is_file() or not os.access(command[0], os.X_OK):
+            raise RuntimeError(f"missing executable {command[0]}. See docs/testing/server-launch.md")
+    data.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    children = {}
+    stopping = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: stopping.set())
+
+    def check_children():
+        for name, (process, _) in children.items():
+            if process.poll() is not None:
+                raise RuntimeError(f"{name} exited unexpectedly (status {process.returncode})")
+
+    try:
+        for name, command, marker in services:
+            if stopping.is_set():
+                return
+            process = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+            ready = threading.Event()
+            reader = threading.Thread(target=forward_logs, args=(process, marker, ready), daemon=True)
+            children[name] = process, reader
+            reader.start()
+            deadline = time.monotonic() + 20
+            while not ready.wait(0.05):
+                if stopping.is_set():
+                    return
+                check_children()
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"{name} did not report readiness within 20 seconds")
+            check_children()
+        print(f"Server ready. Broker {address}", flush=True)
+        while not stopping.wait(0.2):
+            check_children()
+    finally:
+        for process, reader in reversed(children.values()):
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            reader.join(timeout=1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    parser.add_argument("--host", type=IPv4Address, default="127.0.0.1", help="local IPv4 address for Broker")
+    parser.add_argument("--port", type=int, default=8080, help="Broker TCP port")
+    parser.add_argument("--data", type=Path, default=DATA_HOME / "tac-os/server/tacdb.json",
+                        help="persistent DBMS snapshot")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    if args.host.is_unspecified or args.host.is_multicast or args.host == IPv4Address("255.255.255.255"):
+        parser.error("--host must identify a single local IPv4 address")
+    try:
+        with tempfile.TemporaryDirectory(prefix="tac-server-", dir="/tmp") as directory:
+            run(str(args.host), args.port, args.data.expanduser().absolute(), Path(directory))
+    except (OSError, RuntimeError) as error:
+        parser.exit(1, f"start-server: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/itmo-mobile-app/tac-os/window-manager/backend"
@@ -26,27 +28,50 @@ type Server struct {
 	EventSocketPath string
 	Backend         backend.Backend
 
-	mu       sync.Mutex
-	window   backend.Window
-	windowID string
-	stop     chan struct{}
-	stopOnce sync.Once
+	mu                  sync.Mutex
+	window              backend.Window
+	windowID            string
+	pointerOwner        net.Conn
+	textOwner           net.Conn
+	previewOwner        net.Conn
+	lastPreviewLease    int64
+	previewClosePending bool
+	stop                chan struct{}
+	stopOnce            sync.Once
 
 	eventMu      sync.Mutex
 	eventClients map[net.Conn]struct{}
 }
 
-func (s *Server) broadcastEvent(event, windowID string) {
+func (s *Server) sendEvent(event backend.Event, windowID string) {
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 
 	response := protocol.Response{
 		OK:       true,
-		Event:    event,
+		Event:    event.Name,
 		WindowID: windowID,
+	}
+	var recipient net.Conn
+	switch event.Name {
+	case "pointer_click", "pointer_wheel", "pointer_drag":
+		response.X, response.Y = &event.X, &event.Y
+		if event.Name == "pointer_drag" {
+			response.DX = &event.DX
+		}
+		if event.Name != "pointer_click" {
+			response.DY = &event.DY
+		}
+		recipient = s.pointerOwner
+	case "text_input", "key_press":
+		response.Text, response.Key = event.Text, event.Key
+		recipient = s.textOwner
 	}
 
 	for conn := range s.eventClients {
+		if event.Name != "window_close" && conn != recipient {
+			continue
+		}
 		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
 
 		if err := protocol.WriteResponse(conn, response); err != nil {
@@ -54,6 +79,46 @@ func (s *Server) broadcastEvent(event, windowID string) {
 			delete(s.eventClients, conn)
 		}
 	}
+}
+
+func (s *Server) soleEventSubscriber() net.Conn {
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	if len(s.eventClients) == 1 {
+		for subscriber := range s.eventClients {
+			return subscriber
+		}
+	}
+	return nil
+}
+
+// A second WM must not unlink another instance's socket. Reclaim a stale
+// socket after a crash only if the same socket still exists after the probe.
+func listenSocket(path string) (net.Listener, error) {
+	listener, bindErr := net.Listen("unix", path)
+	if !errors.Is(bindErr, syscall.EADDRINUSE) {
+		return listener, bindErr
+	}
+	before, err := os.Lstat(path)
+	if err != nil || before.Mode()&os.ModeSocket == 0 {
+		return nil, bindErr
+	}
+	probe, err := net.DialTimeout("unix", path, 100*time.Millisecond)
+	if err == nil {
+		probe.Close()
+		return nil, bindErr
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return nil, bindErr
+	}
+	after, err := os.Lstat(path)
+	if err != nil || !os.SameFile(before, after) {
+		return nil, bindErr
+	}
+	if err := os.Remove(path); err != nil {
+		return nil, err
+	}
+	return net.Listen("unix", path)
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -71,8 +136,7 @@ func (s *Server) Run(ctx context.Context) error {
 	s.stopOnce = sync.Once{}
 	s.eventClients = make(map[net.Conn]struct{})
 
-	_ = os.Remove(s.SocketPath)
-	commandListener, err := net.Listen("unix", s.SocketPath)
+	commandListener, err := listenSocket(s.SocketPath)
 	if err != nil {
 		return fmt.Errorf(
 			"listen on command socket %s: %w",
@@ -81,11 +145,9 @@ func (s *Server) Run(ctx context.Context) error {
 		)
 	}
 
-	_ = os.Remove(s.EventSocketPath)
-	eventListener, err := net.Listen("unix", s.EventSocketPath)
+	eventListener, err := listenSocket(s.EventSocketPath)
 	if err != nil {
 		_ = commandListener.Close()
-		_ = os.Remove(s.SocketPath)
 		return fmt.Errorf(
 			"listen on event socket %s: %w",
 			s.EventSocketPath,
@@ -99,16 +161,12 @@ func (s *Server) Run(ctx context.Context) error {
 	defer func() {
 		s.mu.Lock()
 		if s.window != nil {
-			_ = s.window.Close()
-			s.window = nil
-			s.windowID = ""
+			_ = s.closeWindow()
 		}
 		s.mu.Unlock()
 
 		_ = commandListener.Close()
 		_ = eventListener.Close()
-		_ = os.Remove(s.SocketPath)
-		_ = os.Remove(s.EventSocketPath)
 
 		s.eventMu.Lock()
 		defer s.eventMu.Unlock()
@@ -228,24 +286,52 @@ func (s *Server) pollWindowEvents() error {
 		return nil
 	}
 
-	events, err := s.window.PollEvents()
+	if s.previewOwner != nil {
+		s.eventMu.Lock()
+		_, connected := s.eventClients[s.previewOwner]
+		s.eventMu.Unlock()
+		if !connected {
+			return s.closeWindow()
+		}
+	}
+
+	if s.textOwner != nil {
+		s.eventMu.Lock()
+		_, connected := s.eventClients[s.textOwner]
+		s.eventMu.Unlock()
+		if !connected {
+			s.textOwner = nil
+			s.updateTextInput()
+		}
+	}
+	opts := backend.EventOptions{PreviewActive: s.previewOwner != nil, PointerClicks: s.pointerOwner != nil, TextInput: s.textOwner != nil}
+	events, err := s.window.PollEvents(opts)
 	if err != nil {
 		return err
 	}
 
 	for _, event := range events {
-		if event != "window_close" {
+		if (event.Name == "pointer_click" && opts.PointerClicks && !opts.PreviewActive) ||
+			((event.Name == "pointer_drag" || event.Name == "pointer_wheel") && opts.PointerGestures()) {
+			s.sendEvent(event, s.windowID)
+		}
+		if (event.Name == "text_input" || event.Name == "key_press") && opts.TextInput && !opts.PreviewActive {
+			s.sendEvent(event, s.windowID)
+		}
+		if event.Name != "window_close" {
 			continue
 		}
 
 		id := s.windowID
-		closeErr := s.window.Close()
-
-		s.window = nil
-		s.windowID = ""
-
-		// Сообщаем Map о закрытии окна.
-		s.broadcastEvent("window_close", id)
+		if s.previewOwner != nil {
+			if !s.previewClosePending {
+				s.previewClosePending = true
+				s.sendEvent(event, id)
+			}
+			break
+		}
+		closeErr := s.closeWindow()
+		s.sendEvent(event, id)
 
 		if closeErr != nil {
 			return closeErr
@@ -257,6 +343,24 @@ func (s *Server) pollWindowEvents() error {
 	return nil
 }
 
+// Call on the WM event loop with mu held.
+func (s *Server) closeWindow() error {
+	err := s.window.Close()
+	s.window = nil
+	s.windowID = ""
+	s.pointerOwner = nil
+	s.textOwner = nil
+	s.previewOwner = nil
+	s.previewClosePending = false
+	return err
+}
+
+func (s *Server) updateTextInput() {
+	if window, ok := s.window.(backend.TextInputWindow); ok {
+		window.SetTextInput(s.textOwner != nil && s.previewOwner == nil)
+	}
+}
+
 func (s *Server) handleRequest(conn net.Conn, req protocol.Request, readErr error) error {
 	defer conn.Close()
 	if readErr != nil {
@@ -266,6 +370,12 @@ func (s *Server) handleRequest(conn net.Conn, req protocol.Request, readErr erro
 
 	cmd := strings.ToUpper(strings.TrimSpace(req.Command))
 
+	// Consume queued clicks under the old subscription or preview policy.
+	if cmd == "ENABLE_POINTER_EVENTS" || cmd == "SET_TEXT_INPUT" || cmd == "RELEASE_PREVIEW" {
+		if err := s.pollWindowEvents(); err != nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: err.Error()})
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -336,6 +446,101 @@ func (s *Server) handleRequest(conn net.Conn, req protocol.Request, readErr erro
 			Message: "shown",
 		})
 
+	case "ENABLE_POINTER_EVENTS":
+		if s.window == nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "no window; send CREATE first"})
+		}
+		if req.WindowID != "" && req.WindowID != s.windowID {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "window_id does not match the current window"})
+		}
+		owner := s.soleEventSubscriber()
+		if owner == nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "pointer events require one active Runtime event subscription"})
+		}
+		s.pointerOwner = owner
+		return protocol.WriteResponse(conn, protocol.Response{OK: true, Message: "pointer events enabled"})
+
+	case "SET_TEXT_INPUT":
+		if s.window == nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "no window; send CREATE first"})
+		}
+		if req.WindowID != "" && req.WindowID != s.windowID {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "window_id does not match the current window"})
+		}
+		if req.Enabled == nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "SET_TEXT_INPUT requires a boolean enabled field"})
+		}
+		owner := s.soleEventSubscriber()
+		if owner == nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "text input requires one active Runtime event subscription"})
+		}
+		if *req.Enabled {
+			s.textOwner = owner
+		} else {
+			s.textOwner = nil
+		}
+		s.updateTextInput()
+		return protocol.WriteResponse(conn, protocol.Response{OK: true, Message: "text input configured"})
+
+	case "PREVIEW_SURFACE":
+		if s.window == nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "no window; send CREATE first"})
+		}
+		if req.WindowID != "" && req.WindowID != s.windowID {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "window_id does not match the current window"})
+		}
+		if s.previewOwner != nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "preview surface is already held"})
+		}
+		drawable, ok := s.window.(backend.X11PreviewWindow)
+		if !ok {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "this backend has no X11 preview surface"})
+		}
+		id, err := drawable.X11WindowID()
+		if err != nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: err.Error()})
+		}
+		if id <= 0 {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "invalid X11 window identifier"})
+		}
+		owner := s.soleEventSubscriber()
+		if owner == nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "preview requires one active Runtime event subscription"})
+		}
+		// Sequence per WM process. Start at a random offset on restart so an
+		// old client is unlikely to mistake a new process's lease for its own.
+		lease := s.lastPreviewLease + 1
+		if s.lastPreviewLease == 0 {
+			lease = 1 + rand.Int64N(1<<62)
+		}
+		if lease <= 0 {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "preview lease range exhausted"})
+		}
+		if err := protocol.WriteResponse(conn, protocol.Response{OK: true, X11Window: id, PreviewLease: lease}); err != nil {
+			return err
+		}
+		s.previewOwner = owner
+		s.updateTextInput()
+		s.lastPreviewLease = lease
+		return nil
+
+	case "RELEASE_PREVIEW":
+		if s.previewOwner == nil || (req.WindowID != "" && req.WindowID != s.windowID) {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "no preview held for this window"})
+		}
+		if req.PreviewLease != s.lastPreviewLease {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "preview_lease does not match the current acquisition"})
+		}
+		if s.previewClosePending {
+			if err := s.closeWindow(); err != nil {
+				return protocol.WriteResponse(conn, protocol.Response{Message: err.Error()})
+			}
+		} else {
+			s.previewOwner = nil
+			s.updateTextInput()
+		}
+		return protocol.WriteResponse(conn, protocol.Response{OK: true, Message: "preview released"})
+
 	case "CLOSE":
 		if s.window == nil {
 			return protocol.WriteResponse(conn, protocol.Response{
@@ -344,9 +549,10 @@ func (s *Server) handleRequest(conn net.Conn, req protocol.Request, readErr erro
 			})
 		}
 
-		closeErr := s.window.Close()
-		s.window = nil
-		s.windowID = ""
+		if s.previewOwner != nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "release the preview before closing the window"})
+		}
+		closeErr := s.closeWindow()
 
 		if closeErr != nil {
 			return protocol.WriteResponse(conn, protocol.Response{
@@ -361,10 +567,11 @@ func (s *Server) handleRequest(conn net.Conn, req protocol.Request, readErr erro
 		})
 
 	case "QUIT":
+		if s.previewOwner != nil {
+			return protocol.WriteResponse(conn, protocol.Response{Message: "release the preview before stopping WM"})
+		}
 		if s.window != nil {
-			closeErr := s.window.Close()
-			s.window = nil
-			s.windowID = ""
+			closeErr := s.closeWindow()
 
 			if closeErr != nil {
 				_ = protocol.WriteResponse(conn, protocol.Response{

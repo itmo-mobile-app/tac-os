@@ -103,9 +103,8 @@ The Runtime may be linked into the VM executable and does not need to run as a s
 - On every Pull Request, CI builds the Compiler with Gradle, builds the VM and the Runtime with
   AddressSanitizer and UndefinedBehaviorSanitizer (these sanitizers apply only to the C++ code), and runs
   CTest. CI also checks Go formatting, runs `go vet`, and tests the DBMS with the Go race detector.
-- The marker detector is written in Go (a separate module, built with `go build`) and uses OpenCV through
-  gocv, so building it needs cgo, OpenCV and `pkg-config`; the gocv version must match the OpenCV version.
-  Its packages that do not use OpenCV are built and tested with plain `go test`.
+- The vision helper `tools/openrouter-vision` is a standalone Go CLI built with plain `go build`;
+  Runtime runs it once per analyzed frame.
 
 ## Client application
 
@@ -125,11 +124,14 @@ Each process runs its own VM instance.
 
 Responsible for:
 
-- requesting marker detections through the Runtime Camera API (not accessing detector IPC directly);
-- deriving observation confidence using the policy proposed in `spec/analyzer-observation.md` (pending review);
-- reading device position and orientation through Runtime APIs;
+- requesting AI recognition of the latest authorized camera frame through the Runtime vision API,
+  at most once every four seconds;
+- deriving the camera-relative angle and distance from the player's image box, and observation
+  confidence, using `spec/analyzer-observation.md`;
+- reading device position and camera heading through Runtime APIs or the desktop launcher;
 - calculating target coordinates;
-- creating an `Observation`;
+- creating an `Observation` with the team the operator tagged with the camera's sticky team
+  button (#199), or else with the bracelet color reported by the AI;
 - sending local results to the Map process through IPC.
 
 ### Map process
@@ -138,10 +140,42 @@ Responsible for:
 
 - displaying the application UI;
 - displaying a simple 2D tactical map;
-- displaying local and remote targets;
+- displaying local and remote targets, colored by team relative to the operator's own team;
 - displaying target probability;
 - receiving local observations from Analyzer through IPC;
 - receiving aggregated target updates from the central system.
+
+In the Broker-connected view, the running Map client redraws markers as
+updates arrive. In the desktop view, the operator can display
+their own phone moving in one window. The user starts location sharing
+in the phone browser. On a desktop, the Map bytecode draws the settings gear
+and shows settings inside its existing WM window. Runtime delivers clicks,
+text and editing keys to Map. The guest launcher handles the local form,
+file selection and USB connection, and supplies the panel image and current
+view over the VM's private socket. Closing settings restores the map in the
+same window and display mode. The local profile stores the team color
+selected on first use. Mouse navigation changes only the visible area.
+The launcher supplies the visible bounds and scaled image rectangle to
+Map. Map projects the operator's position and displays the phone's
+accuracy area. The phone's camera heading goes only to the Analyzer; Map
+draws no compass. Neither sensor is shared with the central node. [Map client behavior](../../app/map/tc/CLIENT.md)
+
+With `--observer-id` (#187) the launcher also runs the Analyzer while the camera
+preview is live and forwards the phone position and rear-camera bearing to it.
+Analyzer sends its Observations to this Map over the usual IPC socket. Map shows
+them and publishes them through its Broker session, and shows Targets from
+`targets.updated`. Only these Observations leave the client; the raw sensor
+values and images stay local, apart from the consented still-image upload to
+the vision provider. [Tactical marks](../../spec/map-rendering.md#tactical-marks-in-the-desktop-map)
+
+Desktop network settings are optional and local to each profile. The launcher
+stores the Broker endpoint and whether to connect, and schedules retries.
+Map uses the existing Runtime TCP client to check message delivery through
+the Broker. Its health messages contain a sequence number only. Connection
+status appears in the footer and settings. The check is independent of
+the configured client's domain subscriptions; with `--observer-id` the same
+session also carries the tactical marks.
+[Desktop connection contract](../../spec/map-rendering.md#desktop-broker-connection)
 
 ### Map prototype for Sprint 1
 
@@ -159,6 +193,30 @@ dimensions and latitude/longitude bounds. North is up and east is right. For the
 coordinates are interpolated linearly, rounded to integer pixels, with inside east/south boundary
 points placed in the last column/row. Outside targets are omitted. Geographic assumptions, formulas
 and the asset format are specified in `spec/map-rendering.md`.
+
+Under FR-23, each desktop starts its local WM and Map VM. The launcher
+loads the image and geographic bounds from the user's local profile or
+opens the bundled map on first use. The operator can select a local image
+and enter its bounds in the same window or pass them at launch. A profile
+stores its own PNG and bounds across restarts. The central node has no role
+in background selection or storage. WM draws the PNG through its regular
+image command. The client can also mark a manually entered position, a labelled
+test point, a GeoJS estimate for its public IPv4 address or a position
+explicitly shared from the operator's USB-connected Android phone. The
+phone browser supplies one reading or successive fixes over ADB reverse,
+depending on the chosen mode. The Map window identifies the source and
+shows the phone's reported accuracy in meters or the IP provider's
+radius in kilometers when available.
+The point is local to that window. In the desktop session, the operator can
+also open the phone camera as a tile over the map. The launcher manages
+the USB camera bridge and supplies the latest preview image through the
+existing local view channel. The Analyzer uploads the full 1280×720 frame instead of the
+640×360 preview (#198). Map composes it with the background and its
+own position in one WM window. [Session setup](../testing/session-map.md)
+Under FR-24 and only with `--auto-background`, the launcher replaces the
+background when the live phone fix leaves it: it downloads a Yandex static map
+of the same scale around the phone and saves it like a manual selection
+([Automatic background](../../spec/map-rendering.md#automatic-background-192)).
 
 Probability affects marker opacity; it is not calculated by Map. `spec/data-model.md` is already
 approved by the Tactical Map and Analyzer owners and remains unchanged.
@@ -184,94 +242,41 @@ and manual Linux SDL2 steps. This increment does not implement #109 or any Runti
 ## AI target recognition requirement
 
 An October 2026 instructor update requires a demonstration of AI-based visual
-recognition of players/targets from camera imagery. Existing ArUco recognition
-alone is insufficient for that demonstration. OpenRouter is the documented
+recognition of players/targets from camera imagery. OpenRouter is the documented
 demonstration exception to NFR-1/C-8. Runtime invokes the standalone Go helper
 with an authorized still image, and `.tc` receives the validated result through
-the proposed [#141 interface](../../spec/runtime-api.md#still-image-vision-api-141-proposed-for-owner-review).
+the approved [#141 interface](../../spec/runtime-api.md#still-image-vision-api-141-approved).
+See the open questions document and `docs/requirements.md` (C-13, FR-2, NFR-1).
 
-This addition does not change the existing approved private detector protocol,
-`camera.detectMarkers()` ABI, `Observation` fields or the division of
-responsibility: the Go/OpenCV helper extracts marker IDs and geometry; Analyzer
-owns world-coordinate calculation; Map shows results; Target Service aggregates.
-The model provides presence and an optional image region. Live frame ownership
-and synchronization with ArUco remain open. See the open questions document
-and `docs/requirements.md` (C-13, FR-2, NFR-1).
+## Player recognition
 
-## Marker recognition
-
-**Architecture decision for #34:** `camera.detectMarkers()` is the public Runtime API for the Analyzer,
-while the marker detector is a private implementation detail of that API. The detector runs as
-a helper Linux process in Go because camera-frame processing does not belong in `.tc` bytecode.
-It is not an independently exposed application service.
-
-The two Tactical App processes remain Analyzer and Map, each running `.tc` on its own VM. The
-detector is an additional internal helper process, not a replacement for Analyzer.
+**Architecture decision for #187:** the ArUco marker detector of #34 is removed. The AI model
+recognizes a player on the operator's camera frame, and the color of the player's bracelet gives
+the team, not the identity. The model supplies presence, the player's image box and the color.
+Analyzer turns the box into a camera-relative angle and distance with a pinhole camera model,
+computes the world coordinates and builds the `Observation`. Target Service assigns observations
+to targets by team and distance, so no client chooses a `targetId`.
 
 ```text
-Linux camera -> Marker Detector (Go + OpenCV)
+USB phone camera -> desktop launcher (preview PNG, full-frame JPEG, phone position and camera heading)
                          |
-                         | compact detections over private Unix-domain socket
+                         | consented still image
                          v
-            Runtime Camera API (C++)
+            Runtime vision API (C++) -> openrouter-vision helper -> OpenRouter
                          |
-                         | camera.detectMarkers() (conceptual call)
+                         | vision.status / vision.bbox / vision.teamColor
                          v
-                  Analyzer (.tc / VM)
+                  Analyzer (.tc / VM), at most one frame every 4 s
                          |
-                         | computes coordinates and builds Observation
+                         | computes coordinates, team and confidence; builds Observation
                          v
                   Map (.tc / VM) via application IPC
 ```
 
-The Analyzer calls `camera.detectMarkers()` through the normal VM-to-Runtime call mechanism. Runtime
-owns local IPC to the detector and presents its results without exposing its process or OpenCV
-types to `.tc` code. The detector handles camera capture, ArUco identification, and relative
-angle/distance estimation; raw camera frames are not passed over this IPC channel.
-
-Runtime starts one private Go helper lazily and reuses a persistent Unix-domain socket
-connection. The initial protocol is newline-delimited JSON: `{"command":"DETECT"}`
-requests one frame, and responses contain either an array of detections or
-an explicit error. Runtime uses a bounded startup/request timeout and owns
-helper shutdown; the initial implementation has no automatic retry.
-See `spec/camera-detector-protocol.md` for the exact wire format and lifecycle.
-
-At the VM boundary, `camera.detectMarkers()` initially returns a `String` containing
-only the JSON detection array (or reports a Runtime error). This temporary
-representation works with the current String-capable ABI; a typed `Detection[]`
-result awaits later `Float`/collection support. No raw frames cross the IPC
-boundary. This decision does not change Analyzer-to-Map IPC in `spec/ipc.md`.
-
-The Analyzer retains application logic: it obtains device position and orientation, interprets
-team affiliation, computes global target coordinates, builds `Observation` records, and sends
-them to Map. The detector does not know about geolocation, `Observation`, Map, Broker, or
-target aggregation.
-
-For each visible game marker the detector returns a logical detection with these fields:
-
-| Field | Type | Notes |
-| --- | --- | --- |
-| `id` | Int | Marker id, see "Marker format" |
-| `relativeAngle` | Float | Degrees; `0` is the center of the frame, positive is to the right |
-| `distance` | Float | Meters from the camera to the marker center |
-
-The detector prototype does not supply `confidence`; the policy for
-`Observation.confidence` remains open. The initial VM representation for
-detections is JSON in a `String`, as specified above. Native `Float` values,
-typed collections and an appropriate final `Detection[]` ABI are deferred.
-
-### Marker format
-
-- ArUco markers, dictionary `DICT_4X4_100`.
-- 6 teams with 12 players each: `id = team * 12 + player`, team `0..5`, player `0..11`, so valid ids are
-  `0..71`. Markers with other ids are ignored.
-- `targetId` of a `Detection` and an `Observation` is the marker `id` as a decimal string.
-
-### Implementation
-
-The detector uses the ArUco detector of OpenCV. The distance is estimated from the four corners of the
-square marker of known physical size, assuming a pinhole camera. The marker size and the camera parameters
-are detector configuration.
+The phone heading describes only the phone's camera, so the Analyzer accepts only that camera.
+The heading is used for the calculation only; Map draws no compass. The geometry, validation and
+constants are in `spec/analyzer-observation.md`; the assignment to targets is in
+`spec/target-aggregation.md`.
 
 ## IPC
 
@@ -295,7 +300,6 @@ The Analyzer-to-Map contract is a Unix-domain stream socket carrying
 newline-delimited JSON `OBSERVATION` messages with completed geographic
 coordinates. Map forwards their six domain fields to Broker without the
 IPC `type` envelope. See `spec/ipc.md` and `spec/data-model.md`.
-The private Go detector-to-Runtime IPC is a separate interface.
 
 ## Threads
 
@@ -306,6 +310,12 @@ They are used for concurrent work inside a single process and are distinct from 
 The Runtime maps the project threading API to Linux threading facilities.
 
 ## Window Manager
+
+An application that needs a local phone preview opens a normal WM window.
+Runtime can then display the operator-selected USB camera in that window.
+On SDL/X11 the WM supplies its native drawing surface, while Runtime owns
+the capture stream and returns a status to the application when the window
+closes or the source fails. [Local USB preview](../../spec/runtime-api.md#local-usb-preview-182)
 
 The Window Manager
 
@@ -324,9 +334,19 @@ The Window Manager is implemented in Go and runs as a separate Linux process. Ru
 
 SDL2 is the agreed windowing library for the Window Manager. X11 and Wayland are native Linux window-system options, while SDL2 provides a higher-level API that can use the available system backend. This avoids tying the Window Manager directly to a single window-system protocol and provides a common interface for window creation, display, closure, and native window events.
 
-The initial implementation supports one Tactical Map window with a fixed drawing area of 960 × 640 pixels, the title `Tactical Map`, and native window decorations with a close control. The Window Manager chooses the window position.
+The Window Manager supports one window per process. The logical drawing area defaults to 960 × 640 pixels.
+The desktop positions the resizable window and provides maximize and restore controls in its title bar.
+The SDL backend scales the complete logical frame to fit the available space, including the status line
+when the app requests one.
 
-The initial event support includes notification when the user requests that the window be closed through its native close control. Mouse and keyboard event forwarding, window resizing, multiple simultaneous windows, Activity lifecycle management, and WebView integration are outside the scope of the initial implementation.
+Runtime receives a notification when the user requests that the window be closed through its native close control.
+The Window Manager handles the fullscreen shortcuts locally. F11 toggles desktop fullscreen and Esc leaves it.
+Window size and mode changes preserve the application's drawing coordinates.
+An application may opt in to primary-button clicks, drags and wheel events
+in logical drawing coordinates. It handles the gestures and controls.
+During text editing, gestures are suppressed. General mouse and keyboard
+event forwarding, multiple simultaneous windows per process,
+Activity lifecycle management, and WebView integration are outside the scope of the initial implementation.
 
 The Runtime–Window Manager protocol is documented in `spec/window-manager.md`.
 
@@ -372,7 +392,12 @@ The exact WebView engine and bridge API are not fixed yet.
 
 ## Central node
 
-The central server runs on a separate Linux device in the same local network.
+The distributed deployment runs the central server on a separate Linux device in the same local network.
+
+For special-sprint acceptance, both the client and central-node processes must
+also run in a single Linux guest. The phone can supply webcam input and,
+on request, its own location for the local Map window. The physical
+guest peripherals require separate verification under #182.
 
 Its main components are:
 
@@ -388,14 +413,24 @@ Database
 
 The components are architecturally separate even if multiple components are owned by the same developer.
 
+The [Linux launcher](../testing/server-launch.md) starts DBMS, Broker and
+Target Service in that order. It waits for readiness and stops the remaining
+processes if a child exits. Only the Broker needs an address reachable from
+other computers. The launcher binds it to loopback by default and accepts
+an explicit local IPv4 address for a trusted LAN.
+
 ## Broker
 
 The Broker implements publish/subscribe message delivery.
 
-Initial logical topics:
+The initial application topics are
 
 - `observations`;
 - `targets.updated`.
+
+The desktop Map checks its optional connection on a temporary
+`health.map.<session>` topic. The Broker delivers those messages using the
+same rules as any other topic. See [Broker topics](../../spec/broker-protocol.md#topics).
 
 The Broker does not:
 

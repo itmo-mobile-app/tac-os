@@ -33,6 +33,9 @@ SQL syntax and value types are defined by `spec/sql.md`.
   exactly **one outstanding request per connection**: send one request,
   receive its full response, then send the next. No request IDs, pipelining,
   subscription, streaming query results or version negotiation in v1.
+- The server keeps an idle connection open between requests for any length
+  of time. Its per-frame read timeout starts with the first byte of a request
+  frame, and its write timeout covers the response frame.
 - A zero/oversized declared length, truncated header/body, socket EOF mid-frame
   or read timeout is a transport/protocol failure; close that connection
   without interpreting partial bytes as a SQL request or response.
@@ -184,4 +187,4 @@ grammar and each reply is a single JSON payload, not JSON Lines.
   results, large payloads, 64-bit INTEGER round trips, malformed header,
   connection loss and timeouts.
 
-This protocol does not change Broker, Analyzer-to-Map IPC, or Runtime-to-detector IPC.
+This protocol does not change Broker or Analyzer-to-Map IPC.

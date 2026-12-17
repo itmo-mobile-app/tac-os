@@ -8,7 +8,7 @@
 
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1164" viewBox="0 0 1200 1164" role="img" aria-labelledby="title description">
 <title id="title">От наблюдения игрока к общей карте команды</title>
-<desc id="description">Кадр камеры поступает на распознавание маркера. ID игрока и положение маркера в кадре вместе с координатами и ориентацией наблюдателя используются для вычисления координат цели. Наблюдения объединяются в состояние цели и отображаются на карте команды.</desc>
+<desc id="description">По требованиям спецспринта наблюдение другого игрока требует подтверждения ИИ. Неизвестная команда обозначается вопросительным знаком. На карте отображаются принятые наблюдения и их агрегированное состояние.</desc>
 <defs><marker id="b1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2f2a3a"/></marker></defs>
 <style>
 text { font-family: Helvetica, Arial, sans-serif; fill: #1f1c26; }
@@ -28,28 +28,28 @@ text { font-family: Helvetica, Arial, sans-serif; fill: #1f1c26; }
 <path class="edge" d="M675,80 L675,160"/>
 <text class="label" x="695" y="108" text-anchor="start">
 <tspan x="695" dy="0">Кадр камеры</tspan>
-<tspan x="695" dy="24">с маркером игрока</tspan>
+<tspan x="695" dy="24">с браслетом игрока</tspan>
 </text>
 <rect class="box" x="430" y="160" width="490" height="105" rx="8"/>
 <text class="name" x="675.0" y="192" text-anchor="middle">
-<tspan x="675.0" dy="0">Распознать маркер игрока</tspan>
+<tspan x="675.0" dy="0">Подтвердить присутствие игрока</tspan>
 </text>
 <text class="sub" x="675.0" y="220" text-anchor="middle">
-<tspan x="675.0" dy="0">Определить ID игрока</tspan>
-<tspan x="675.0" dy="24">и принадлежность к команде</tspan>
+<tspan x="675.0" dy="0">Требуется подтверждение ИИ</tspan>
+<tspan x="675.0" dy="24">Неизвестная команда обозначается «?»</tspan>
 </text>
 <path class="edge" d="M675,265 L675,365"/>
 <text class="label" x="695" y="293" text-anchor="start">
-<tspan x="695" dy="0">ID распознанного игрока</tspan>
-<tspan x="695" dy="24">и положение маркера в кадре</tspan>
+<tspan x="695" dy="0">Рамка игрока в кадре</tspan>
+<tspan x="695" dy="24">и цвет его браслета</tspan>
 </text>
 <rect class="box" x="430" y="365" width="490" height="125" rx="8"/>
 <text class="name" x="675.0" y="397" text-anchor="middle">
 <tspan x="675.0" dy="0">Вычислить координаты цели</tspan>
 </text>
 <text class="sub" x="675.0" y="425" text-anchor="middle">
-<tspan x="675.0" dy="0">Использовать направление и расстояние до маркера,</tspan>
-<tspan x="675.0" dy="24">положение и ориентацию наблюдателя</tspan>
+<tspan x="675.0" dy="0">Использовать рамку игрока в кадре,</tspan>
+<tspan x="675.0" dy="24">положение наблюдателя и направление камеры</tspan>
 </text>
 <polygon class="actor" points="40,355 310,355 280,475 10,475"/>
 <text class="name" x="160" y="383" text-anchor="middle">
@@ -63,12 +63,12 @@ text { font-family: Helvetica, Arial, sans-serif; fill: #1f1c26; }
 <tspan x="360">Координаты</tspan><tspan x="360" dy="24">+ ориентация</tspan>
 </text>
 <text class="sub" x="160" y="505" text-anchor="middle" style="font-size:14px">
-<tspan x="160">Источник: геолокация и датчики.</tspan>
-<tspan x="160" dy="20">Для демо: задать значения вручную.</tspan>
+<tspan x="160">Источник — телефон по USB.</tspan>
+<tspan x="160" dy="20">Фиксированные значения — тестовые.</tspan>
 </text>
 <path class="edge" d="M675,490 L675,590"/>
 <text class="label" x="695" y="514" text-anchor="start">
-<tspan x="695" dy="0">Наблюдение: ID цели, координаты,</tspan>
+<tspan x="695" dy="0">Наблюдение: команда, координаты,</tspan>
 <tspan x="695" dy="24">время и уверенность</tspan>
 </text>
 <rect class="box" x="430" y="590" width="490" height="125" rx="8"/>

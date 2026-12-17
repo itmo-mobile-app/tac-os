@@ -2,11 +2,11 @@
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -44,7 +44,7 @@ void check_size(std::size_t size, const char* helper, const char* what) {
 json parse(const std::string& source, const char* helper) {
     check_size(source.size(), helper, "input");
     std::vector<std::set<std::string>> keys;
-    std::string duplicate;
+    std::optional<std::string> duplicate;
     const json::parser_callback_t callback =
         [&](int, json::parse_event_t event, json& parsed) {
             switch (event) {
@@ -56,7 +56,7 @@ json parse(const std::string& source, const char* helper) {
                 break;
             case json::parse_event_t::key:
                 if (!keys.back().insert(parsed.get<std::string>()).second &&
-                    duplicate.empty()) {
+                    !duplicate) {
                     duplicate = parsed.get<std::string>();
                 }
                 break;
@@ -71,8 +71,8 @@ json parse(const std::string& source, const char* helper) {
     } catch (const json::exception& error) {
         throw RuntimeError(std::string(helper) + ": malformed JSON: " + error.what());
     }
-    if (!duplicate.empty()) {
-        throw RuntimeError(std::string(helper) + ": duplicate key '" + duplicate + "'");
+    if (duplicate) {
+        throw RuntimeError(std::string(helper) + ": duplicate key '" + *duplicate + "'");
     }
     return document;
 }
@@ -148,26 +148,30 @@ bool number_in_range(const json& value, double low, double high) {
     return std::isfinite(number) && number >= low && number <= high;
 }
 
-bool nonempty_string(const json& value) {
-    return value.is_string() && !value.get_ref<const std::string&>().empty();
+// spec/data-model.md bounds identifiers in UTF-8 bytes.
+bool id_string(const json& value, std::size_t max_bytes) {
+    if (!value.is_string()) return false;
+    const std::string& text = value.get_ref<const std::string&>();
+    return !text.empty() && text.size() <= max_bytes;
+}
+
+// FR-6: a team color, or `unknown` when the AI saw no clear team band.
+bool team_field(const json& value) {
+    return value.is_string() &&
+           (value == "red" || value == "blue" || value == "unknown");
 }
 
 bool observation_fields(const json& object, bool ipc) {
     if (ipc) {
-        if (!exact_fields(object, {"type", "targetId", "observerId",
+        if (!exact_fields(object, {"type", "observerId", "team",
                                    "latitude", "longitude", "confidence", "timestamp"}) ||
             !object["type"].is_string() || object["type"] != "OBSERVATION") return false;
-    } else if (!exact_fields(object, {"targetId", "observerId", "latitude",
+    } else if (!exact_fields(object, {"observerId", "team", "latitude",
                                       "longitude", "confidence", "timestamp"})) {
         return false;
     }
 
-    if (!nonempty_string(object["targetId"]) ||
-        !nonempty_string(object["observerId"])) return false;
-    const auto& target = object["targetId"].get_ref<const std::string&>();
-    if (!std::all_of(target.begin(), target.end(), [](unsigned char ch) {
-            return ch >= '0' && ch <= '9';
-        })) return false;
+    if (!id_string(object["observerId"], 64) || !team_field(object["team"])) return false;
 
     return number_in_range(object["latitude"], -90.0, 90.0) &&
            number_in_range(object["longitude"], -180.0, 180.0) &&
@@ -176,9 +180,10 @@ bool observation_fields(const json& object, bool ipc) {
 }
 
 bool target_fields(const json& object) {
-    return exact_fields(object, {"targetId", "latitude", "longitude",
+    return exact_fields(object, {"targetId", "team", "latitude", "longitude",
                                  "probability", "lastSeenAt"}) &&
-           nonempty_string(object["targetId"]) &&
+           id_string(object["targetId"], 128) &&
+           team_field(object["team"]) &&
            number_in_range(object["latitude"], -90.0, 90.0) &&
            number_in_range(object["longitude"], -180.0, 180.0) &&
            number_in_range(object["probability"], 0.0, 1.0) &&
@@ -204,6 +209,14 @@ Value json_array_object(Runtime&, std::ostream&, const std::vector<Value>& args)
                            " is outside [0, " + std::to_string(array.size()) + ")");
     }
     return checked_string_result(array[static_cast<std::size_t>(index)].dump(), helper);
+}
+
+Value json_has_key(Runtime&, std::ostream&, const std::vector<Value>& args) {
+    const char* helper = "json.hasKey";
+    const json object = parse_object(string_arg(args, 0, helper), helper);
+    const std::string& key = string_arg(args, 1, helper);
+    check_size(key.size(), helper, "key");
+    return Value::int_value_of(object.contains(key));
 }
 
 Value json_get_int(Runtime&, std::ostream&, const std::vector<Value>& args) {

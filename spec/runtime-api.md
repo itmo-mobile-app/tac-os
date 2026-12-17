@@ -1,6 +1,6 @@
 # Runtime API specification
 
-Status: the minimal #127 data-helper and #128 VM-facing Runtime contracts were approved by the project coordinator on 19 November 2026 (issues #127/#128). The bounded IPC calls are implemented for the two-client system test (#149).
+Status: the minimal #127 data-helper and #128 VM-facing Runtime contracts were approved by the project coordinator on 19 November 2026 (issues #127/#128). The bounded IPC calls are implemented for the two-client system test (#149). The still-image vision API (#141, #187) and `time.sleep` were approved on 16 December 2026.
 
 This document defines the VM-facing Runtime boundary. IPC and Broker wire protocols are documented separately in `spec/ipc.md` and `spec/broker-protocol.md`.
 
@@ -51,80 +51,66 @@ by the VM host. It returns an empty String when the host supplies no app
 configuration. Each Runtime owns its own immutable launch settings during
 execution. See [the VM CLI contract](vm-execution.md#configured-cli-execution).
 
-## Camera API contract
+`runtime.pollHostUpdate() -> String` checks for one update from the process
+that launched the VM. On Linux the launcher supplies one end of a connected
+`AF_UNIX` `SOCK_SEQPACKET` socket pair as the VM's standard input and keeps
+the other end open while the application polls. Each packet contains one UTF-8
+JSON text of 1 to 8192 bytes. A successful call returns its original bytes.
+An empty queue returns an empty string immediately. An invalid standard input,
+closed peer, empty, oversized or malformed packet, or read failure raises a
+Runtime error.
 
-The initial VM-facing call is:
+`runtime.sendHostAction(action: String) -> Int` sends one packet to the launcher
+on the same socket. The packet is the UTF-8 action itself (1–8192 bytes,
+without ASCII control characters), with no JSON wrapper or trailing newline.
+The call returns `1` when the kernel accepts the whole packet and `0` when
+the send buffer is full. A bad argument, missing socket, disconnected peer
+or other send failure raises a Runtime error. The call never waits for a
+reply and the return value does not acknowledge execution by the launcher.
 
-```text
-camera.detectMarkers() -> String
-```
+`runtime.sendHostActionWait(action: String, timeoutMs: Int) -> Int` accepts
+the same payload and return values. On backpressure it waits for socket
+writability for up to `timeoutMs` milliseconds (0–1000) and retries the
+atomic write. A timeout returns `0` and the caller retains the complete action.
 
-The call takes zero arguments and returns exactly one `String` value, consistent
-with the existing VM/Runtime call ABI. On success, that String is a compact
-JSON array of detections: `id` (Int, ArUco ID 0..71), `relativeAngle`
-(finite number in degrees; right positive), and `distance` (finite number
-in meters, greater than 0). Example:
+## Camera API
 
-```json
-[{"id":17,"relativeAngle":12.5,"distance":3.2}]
-```
+The ArUco marker detector and its `camera.detectMarkers()` call were removed in #187:
+Analyzer gets the person's position in the frame from the vision result below. The
+only camera call left is the local preview. The host passes its source in
+`CameraOptions::preview_source`, the fourth argument of the C++ Runtime constructor.
 
-No recognized marker is the successful return value `"[]"`. Camera failure,
-timeout, malformed helper response or terminated helper is a Runtime error,
-not `"[]"` and not a JSON error object returned to application code.
+### Local USB preview (#182)
 
-This is a **temporary String ABI**, not the eventual typed detection API.
-Current `.tc` and VM have no `Float` or collection representation and the
-Compiler cannot yet call every zero-argument Runtime function in an expression.
-The final `Detection[]` interface, geographic calculations in `.tc`, and
-VM-level recoverable error handling require later language/VM work. Sprint 2
-may verify the C++ Runtime directly with synthetic detector responses;
-no `.tc` JSON parser is introduced by this decision.
+`camera.preview() -> Int` displays video in the application's existing WM window.
+The application calls `window.create` and `window.show` first. Runtime requests the
+window's X11 surface from WM and passes its handle directly to the GStreamer video sink.
+Runtime stops the sink and returns the matching surface lease before WM destroys
+a natively closed window.
+The call blocks until the source ends, WM closes the window or an error occurs.
+If no video buffer reaches the display sink for five seconds, Runtime returns
+`-1` and releases the camera. This includes a stalled producer whose V4L2 node
+remains open. A stationary scene continues to provide fresh buffers.
+It returns `0` on a user close or the end of the finite test pattern and `-1`
+on configuration, device, plugin or display errors. Runtime reports the cause
+on stderr. The host selects one source through the optional VM launch setting
+`cameraPreviewSource`. Its value is a V4L2 capture device path under
+`/dev/videoN` (including a symlink resolving to that path), or the literal
+`test-pattern` for 90 generated frames. Missing configuration is an error.
+WM and Runtime must share a local X11/XWayland display. Only a status reaches
+the caller. WM owns the window throughout and a consumed native close remains
+available to the next `window.pollEvent`. The application calls `window.close`
+after the preview. The
+[USB webcam runbook](../docs/testing/linux-guest-webcam.md) gives the build and run commands.
 
-The Runtime implementation is a client of the private Go/OpenCV detector over
-a Unix-domain stream socket; Runtime starts and reuses the helper process.
-The complete private wire format (`DETECT`, JSONL framing, success/error
-envelopes, socket path, timeouts and lifecycle) is defined in
-`spec/camera-detector-protocol.md`. Application code cannot open this socket
-directly. Analyzer will eventually combine detector results with device
-position and orientation to create `Observation` records sent to Map via
-the **separate** `spec/ipc.md` contract.
-
-`camera.detectMarkers` is registered in the C++ Runtime with arity zero.
-Successful calls return `ValueKind::String`; all camera, helper, protocol and
-transport failures throw `tacos::runtime::RuntimeError`. A valid helper error
-(`CAMERA_UNAVAILABLE`, `DETECTION_FAILED` or `BAD_REQUEST`) preserves the
-connection for a later call. A transport/protocol failure stops the owned helper
-and makes later camera calls on that Runtime fail without an automatic restart.
-
-The existing three-argument C++ Runtime constructor remains available. An
-additional overload accepts `CameraOptions` as its fourth argument:
-
-```cpp
-CameraOptions camera;
-camera.helper_path = "/path/to/marker-detect"; // default: marker-detect on PATH
-camera.fake_mode = "two"; // default: empty, meaning the real camera
-Runtime runtime(output, "/tmp/tacos-wm.sock", "/tmp/tac-os-analyzer-map.sock", camera);
-```
-
-The executable is launched directly, without a shell, with `-socket` and,
-when configured, `-fake`. Host options are not `.tc` arguments and do not change
-the VM value layout. They are validated on the first camera call; supported
-fake modes are `two`, `empty`, `camera-unavailable` and `detection-failed`.
-The helper executable must implement `spec/camera-detector-protocol.md`.
-
-One Runtime must not be called concurrently from two threads. Each camera
-client owns only its child and connection. Simultaneous camera owners inside
-one process are unsupported because the default socket pathname contains the
-Analyzer PID. No new `.tc` types, JSON parser or language support are added.
-Direct C++ contract tests and shared Go fixtures are documented in
-`docs/testing/camera-runtime.md`.
-
-## Still-image vision API (#141, proposed for owner review)
+## Still-image vision API (#141, approved)
 
 ```text
 vision.recognize() -> String
+vision.error() -> String
 vision.status(result: String) -> String
+vision.teamColor(result: String) -> String
+vision.bbox(result: String) -> String
 ```
 
 Each `vision.recognize()` call consumes the still image selected and authorized by the Linux host and
@@ -133,27 +119,56 @@ waits for at most 16 seconds for the separate vision helper. The host sets
 `TACOS_VISION_ALLOW_UPLOAD=1` after confirming the image is permitted for use
 with the configured provider.
 The host can select a trusted `TACOS_VISION_HELPER` executable. The default is
-`openrouter-vision` on `PATH`. The helper gets `OPENROUTER_API_KEY` from its
-environment and makes one request with a 15-second deadline to the model
-`nvidia/nemotron-3.5-super-vl:free`.
+`openrouter-vision` on `PATH`. The helper makes one request with a 15-second deadline to the model
+named by `TACOS_VISION_MODEL`, by default `nvidia/nemotron-3.5-super-vl:free` (#197). Runtime passes
+the model as an argument and the rest of its environment unchanged: the helper sends the request to
+OpenRouter, or to the OpenAI-compatible `https` base URL in `TACOS_VISION_API_URL`, with the key from
+`TACOS_VISION_API_KEY`, else `OPENROUTER_API_KEY`.
 
-The result is the validated JSON from the #129 PoC, for example
-`{"status":"present","bbox":null}`. `status` is `present`, `absent` or
+The result is the validated JSON from the #129 PoC with the team band color, for example
+`{"status":"present","bbox":null,"teamColor":"red"}`. `status` is `present`, `absent` or
 `uncertain`. For `present`, `bbox` may specify `x`, `y`, `w`, `h` in normalized
 image coordinates with positive area and within the image bounds. The `bbox`
-field is required and is `null` for `absent` and `uncertain`.
+field is required and is `null` for `absent` and `uncertain`. The `teamColor`
+field is required. For `present` it is `"red"` or `"blue"` when the model sees a
+bracelet or armband of that team color on the wrist or arm of the person, and
+`null` when no band is visible or its color or owner is unclear. Clothing and
+other objects of those colors are ignored. It is `null` for `absent` and
+`uncertain`. A result without `teamColor`, with another value, or with any
+other key is invalid and makes `vision.recognize()` return the empty String.
 
 The empty String indicates unavailable vision. This covers missing opt-in,
 image, credentials or executable, provider and network errors, timeout,
 invalid output, and a missing completion. `vision.status(result)` extracts the
 status from the vision JSON and returns an empty String for empty or invalid input.
-It performs no I/O. Runtime discards helper diagnostics and exposes only
-validated result fields. Each recognition invocation may be
+`vision.teamColor(result)` returns `red`, `blue`, or the empty String for an
+unknown color and for empty or invalid input. `vision.bbox(result)` returns the box
+as a flat JSON object with the keys `x`, `y`, `w`, `h`, readable with
+`json.getFloat`, or the empty String when the box is `null` and for empty or invalid
+input. The accessors perform no I/O and throw `RuntimeError` for a non-String argument. Runtime exposes only
+validated result fields and, through `vision.error()`, a fixed failure code (#193).
+
+`vision.error()` returns the empty String after a `vision.recognize()` call that produced a valid
+result, and otherwise one of these codes for the most recent call:
+
+| Code | Cause |
+| --- | --- |
+| `upload-not-authorized` | `TACOS_VISION_ALLOW_UPLOAD` is not `1` |
+| `no-image` | `TACOS_VISION_IMAGE` is unset or empty |
+| `helper-unavailable` | The helper could not be started |
+| `timeout` | The helper ran past 16 seconds or reported that the provider timed out |
+| `http-NNN` | The provider answered with HTTP status `NNN`, for example `http-429` for a rate limit |
+| `empty-content` | The model returned no content |
+| `helper-failed` | Any other helper failure |
+| `invalid-result` | The helper succeeded but its output is not a valid result |
+
+Runtime reads at most 512 bytes of the helper's stderr only to choose a code. The helper's text,
+the provider's response and credentials never reach the program. Each recognition invocation may be
 retried explicitly by the caller, subject to the provider's cost and rate limits.
 
-The result describes image contents. Analyzer obtains marker IDs and geometry
-through `camera.detectMarkers()` and builds Observations via the existing IPC
-API. The still-image call provides no synchronization with the marker camera.
+The result describes image contents. Analyzer derives the angle and distance of
+the person from the box and the team from `teamColor`, then builds Observations via
+the existing IPC API (see `analyzer-observation.md`).
 See [the verification instructions](../docs/vision/openrouter-integration.md#runtime-verification-141).
 
 ## IPC API: Analyzer to Map
@@ -247,6 +262,7 @@ The wire schema is defined in spec/ipc.md.
 | `orientation.read(timeoutMs: Int) -> Int` | Acquire one heading snapshot and return a status |
 | `orientation.heading() -> Float` | Azimuth in degrees clockwise from true north along the camera's forward axis. Valid range is [0, 360) |
 | `time.nowMs() -> Int` | UTC wall-clock time measured in Unix milliseconds as a signed 64-bit integer |
+| `time.sleep(ms: Int) -> Int` | Block the calling program for `ms` milliseconds, `0..60000`, and return 0. Another value raises `RuntimeError` (#187) |
 
 Azimuths 0, 90, 180 and 270 indicate north, east, south and west. The source is responsible for
 magnetic declination and camera-axis alignment. A value of 360 degrees is outside the accepted range.
@@ -340,6 +356,8 @@ The current implementation supports one window with the fixed ID `map`.
 | `window.drawCircle` | `x: Int, y: Int, radius: Int, r: Int, g: Int, b: Int, a: Int` | `Int` | `DRAW_CIRCLE` |
 | `window.present` | None | `Int` | `PRESENT` |
 | `window.show` | None | `Int` | `SHOW` |
+| `window.enablePointerEvents` | None | `Int` | `ENABLE_POINTER_EVENTS` |
+| `window.setTextInput` | `enabled: Bool` | `Int` | `SET_TEXT_INPUT` |
 | `window.pollEvent` | `timeoutMs: Int` | `String` | Reads the event socket |
 | `window.close` | None | `Int` | `CLOSE`, unless closure is already known |
 
@@ -353,6 +371,25 @@ Image paths are passed to WM unchanged and must be accessible to its process.
 
 `window.pollEvent(timeoutMs)` accepts a timeout in `0..1000` milliseconds.
 It returns `"window_close"` when the close event for `map` is received.
+After a successful `window.enablePointerEvents()` for the current window,
+a primary-button click within the drawing area returns a compact JSON string,
+for example `{"event":"pointer_click","x":0,"y":12}`. The coordinates are
+integer pixels in the logical dimensions supplied to `window.create`.
+Pointer events are off by default for every new window. Applications perform
+their own hit tests. WM ignores pointer input in letterbox margins or during video preview.
+When text input and video preview are both off, the same opt-in also enables
+vertical scrolling and primary-button dragging. Examples are
+`{"event":"pointer_wheel","x":0,"y":12,"dy":1}` and
+`{"event":"pointer_drag","x":14,"y":12,"dx":-5,"dy":0}`.
+Wheel steps are +1 up or -1 down. Drag deltas use logical pixels from the
+press or the last reported point, positive right and down. Movement beyond
+three logical pixels starts a drag and suppresses the release click.
+
+While `window.setTextInput(true)` is in effect, the same function also
+returns compact UTF-8 JSON such as `{"event":"text_input","text":"abc"}` or
+`{"event":"key_press","key":"enter"}`. Calling `window.setTextInput(false)`
+ends text editing. A new window starts with text input disabled. See the
+[WM input events](window-manager.md#4-window-events) for paste and key behavior.
 It returns `""` on timeout or when an unrelated event is consumed.
 A zero timeout checks available input without waiting. Incomplete event
 data is retained for the next call.
@@ -376,7 +413,9 @@ WM must already be running. Runtime does not start the WM process.
    before sending `CREATE`.
 2. The application prepares a frame with `beginFrame`, drawing calls and
    `present`, then calls `show`.
-3. On native user close, WM destroys the window and sends `window_close`.
+3. On native user close, WM sends `window_close`. For an active camera
+   preview it waits for the video sink to release the surface before
+   destroying the window. Other windows are destroyed immediately.
    Once Runtime consumes that event, `window.close` disconnects events
    without sending a duplicate `CLOSE`.
 4. Otherwise, `window.close` sends `CLOSE` and disconnects events.
@@ -472,15 +511,22 @@ Selection rationale and source examples are in
 
 | Approved signature | Result and concrete use |
 | --- | --- |
-| `json.arrayLength(source: String) -> Int` | Number of detector objects; `[]` gives 0 |
-| `json.arrayObject(source: String, index: Int) -> String` | One flat detection object, zero-based index |
-| `json.getInt(source: String, key: String) -> Int` | Exact i64 `id`, `timestamp` or `lastSeenAt` |
-| `json.getFloat(source: String, key: String) -> Float` | Finite binary64 angle/distance, coordinates or confidence/probability |
-| `json.getString(source: String, key: String) -> String` | Decoded `targetId` or `observerId` |
+| `json.arrayLength(source: String) -> Int` | Number of array objects; `[]` gives 0 |
+| `json.arrayObject(source: String, index: Int) -> String` | One flat object, zero-based index |
+| `json.getInt(source: String, key: String) -> Int` | Exact i64 `timestamp` or `lastSeenAt` |
+| `json.getFloat(source: String, key: String) -> Float` | Finite binary64 box coordinates, geographic coordinates or confidence/probability |
+| `json.getString(source: String, key: String) -> String` | Decoded `targetId`, `team` or `observerId` |
 | `json.quote(value: String) -> String` | One JSON string token, including quotes and required escaping |
 | `text.concat(left: String, right: String) -> String` | Concatenated text for an application-built JSON object |
 | `text.fromInt(value: Int) -> String` | Base-10 i64 token without quotes, grouping or leading `+` |
 | `text.fromFloat(value: Float) -> String` | Locale-independent finite JSON number token |
+
+### Optional launch configuration fields
+
+`json.hasKey(source: String, key: String) -> Bool`
+validates the entire flat object with the same parser and size limit as the
+typed getters. It returns true when the decoded, case-sensitive key exists and
+false when it is missing. Malformed or unsupported JSON raises `RuntimeError`.
 
 ### Recoverable domain JSON validation (#127; approved and implemented)
 
@@ -496,13 +542,14 @@ existing getters and formatters are unchanged.
 
 `ipc` is `1` for exactly seven fields (`type: "OBSERVATION"` plus the six
 Observation fields from `spec/ipc.md`), or `0` for exactly the six Broker
-Observation fields. Target requires exactly the five fields in
+Observation fields. Target requires exactly the six fields in
 `spec/data-model.md`. Fields may appear in any order. Duplicate, missing
 or extra keys, unknown `type`, unsupported/nested JSON values, bad UTF-8,
-nonempty-ID violations, incorrect numeric types and out-of-range latitude
+identifier violations, incorrect numeric types and out-of-range latitude
 (-90..90), longitude (-180..180), confidence/probability (0..1), or a
-timestamp/lastSeenAt outside signed i64 are invalid. Observation `targetId`
-must contain only decimal digits; Target requires a nonempty `targetId`.
+timestamp/lastSeenAt outside signed i64 are invalid. `team` must be exactly
+`red`, `blue` or `unknown`. `observerId` has 1–64 and `targetId` 1–128 UTF-8
+bytes (`spec/data-model.md`).
 
 Both functions parse at most 65,536 UTF-8 bytes and return `0` for
 malformed, unsupported or oversized *external content*, without logging
@@ -530,8 +577,8 @@ validated Analyzer frames through the bounded IPC calls above.
   those flat objects. Empty arrays are valid. Nested objects/arrays, booleans
   and null are outside this increment. The entire source is validated on each
   read, including unrequested fields or elements. Object key order is irrelevant.
-- Keys are matched by decoded, case-sensitive content. Missing keys and wrong
-  field types are errors, never empty String, zero or absent-value sentinels.
+- Keys are matched by decoded, case-sensitive content. For typed getters,
+  missing keys and wrong field types are errors.
   These readers do not enforce domain field sets or ranges: `.tc` still owns
   schema/range validation according to `data-model.md` and `ipc.md`.
   The additional `json.validateObservation` and `json.validateTarget` calls
@@ -564,7 +611,7 @@ validated Analyzer frames through the bounded IPC calls above.
   responsible for the one transport newline. Application JSON assembly selects
   exactly six domain fields or those same six plus IPC `type: "OBSERVATION"`.
 - Approved per-call bounds: 65,536 UTF-8 bytes per input/output String, excluding any
-  transport newline, and at most 72 array elements (the detector marker range).
+  transport newline, and at most 72 array elements.
   Bounds are checked before allocation/concatenation; an escape-expanded
   `quote` result may exceed the bound even when its input fits.
   This does not enlarge any downstream transport's existing limit.
@@ -596,8 +643,7 @@ not a guarantee of bounded total live memory for a long-running Map.
 
 See [`data-contract-review.md`](../docs/data-contract-review.md) for the
 project approval decision and acceptance vectors. #128 owns device/time, networking and WM calls;
-this section adds no signatures for those services and changes neither the
-Camera String result nor the private detector protocol.
+this section adds no signatures for those services.
 
 Not decided here; see `docs/ai-context/02-open-questions.md` → "Runtime":
 

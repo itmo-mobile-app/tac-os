@@ -7,33 +7,35 @@ This document describes the current shared domain model used by the `tac-os` app
 The exact field types and serialization formats are not fixed here unless explicitly stated.
 Formal shared structures should later be defined in `spec/data-model.md`.
 
-## Detection
+## AI recognition result
 
-`Detection` is produced by the private Go marker detector, received through
-Runtime and converted by Analyzer into a shared `Observation`.
+The AI recognition result describes one frame of the operator's USB phone camera. It is
+returned by the Runtime vision API (`vision.recognize()`, `spec/runtime-api.md`) and
+converted by Analyzer into a shared `Observation`.
 
-The current detector returns:
+Analyzer reads from it:
 
-- `id` — integer ArUco marker ID; Analyzer converts it to the decimal-string `targetId`;
-- `relativeAngle` — angle relative to the camera center, in degrees, positive to the right;
-- `distance` — estimated distance to the marker, in meters.
+- `status` — `present`, `absent` or `uncertain`;
+- `bbox` — the normalized image box of the person, possibly absent;
+- `teamColor` — `red` or `blue` for the player's team bracelet, or none.
 
-The prototype does not return `confidence`. Analyzer supplies `Observation.confidence`
-according to the policy proposed in `spec/analyzer-observation.md` (pending review), and creates the
+The model does not return `confidence`, an identity, a distance or coordinates. Analyzer derives
+the camera-relative angle and distance from the box, supplies `Observation.confidence` according
+to the policy in `spec/analyzer-observation.md`, and creates the
 observation timestamp.
 
-A `Detection` is local to the client and does not represent the final shared target state.
+A recognition result is local to the client and does not represent the final shared target state.
 
 ## Observation
 
 `Observation` represents a single client's report about a target.
 
-It is produced after combining a local `Detection` with device position and orientation.
+It is produced after combining a local AI recognition result with device position and orientation.
 
 Conceptually it contains:
 
-- `targetId` — identifier of the observed target;
 - `observerId` — identifier of the client/device that created the observation;
+- `team` — team color of the observed player: `red`, `blue` or `unknown`;
 - `latitude` — calculated target latitude;
 - `longitude` — calculated target longitude;
 - `confidence` — confidence of the local detection;
@@ -47,7 +49,8 @@ The exact field set is already defined in `spec/data-model.md`.
 
 Conceptually it contains:
 
-- `targetId` — stable identifier of the physical target;
+- `targetId` — identifier assigned by Target Service to a group of nearby observations of one team;
+- `team` — team color shared by all observations of the target;
 - `latitude` — aggregated target latitude;
 - `longitude` — aggregated target longitude;
 - `probability` — system confidence that the target is currently at the reported location;
@@ -57,13 +60,13 @@ Conceptually it contains:
 
 ## Target identity
 
-Targets are assumed to have recognizable identifiers or markers.
+Players wear a bracelet in their team color. It gives the team, not the identity of a player,
+so Analyzer does not choose a `targetId` (#187).
 
-The initial design intentionally avoids complex target matching by spatial similarity.
-
-If several clients report the same `targetId`, the system treats those reports as observations of the same physical target.
-
-The identifier of a target is the id of its ArUco marker (see `01-architecture.md` → "Marker recognition").
+Target Service assigns it: an observation joins the nearest active target of the same team within
+20 m; otherwise it starts a new target with `targetId = observerId + ":" + timestamp`. `unknown`
+merges only with `unknown`. The rules are defined in `spec/target-aggregation.md` →
+"Target assignment".
 
 ## Probability
 
@@ -71,7 +74,7 @@ The identifier of a target is the id of its ArUco marker (see `01-architecture.m
 
 ### Detection confidence
 
-Represents the reliability of one local Observation, assigned by Analyzer; it is not an aggregated score across devices. Its initial heuristic is proposed in `spec/analyzer-observation.md` and requires owner review; it is not measured sensor accuracy.
+Represents the reliability of one local Observation, assigned by Analyzer; it is not an aggregated score across devices. Its initial heuristic is defined in `spec/analyzer-observation.md`; it is not measured sensor accuracy.
 
 ### Target probability
 
@@ -99,11 +102,11 @@ The initial half-life, expiry, timestamp and duplicate rules are defined in
 The intended flow is:
 
 ```text
-Camera frame
+Camera frame of the USB phone
+   ↓ Runtime vision API (OpenRouter)
+AI recognition result: presence, box, bracelet color
    ↓
-Go Marker Detector → Detection
-   ↓ Runtime Camera API
-Analyzer: device position + orientation
+Analyzer: device position + camera heading
    ↓ compute global coordinates
 Observation
    ↓ IPC
@@ -111,7 +114,7 @@ Map
    ↓ publish Observation
 Broker
    ↓
-Target Service
+Target Service: assign to a target
    ↓
 Target
 ```
@@ -120,13 +123,15 @@ The resulting `Target` state is persisted through the DBMS and published back to
 
 ## Ownership of data
 
-### Marker Detector
+### Runtime vision API
 
-Creates local `Detection` records.
+Returns the AI recognition result for one authorized image; it does not calculate coordinates or
+confidence.
 
 ### Analyzer
 
-Consumes detections through Runtime and creates `Observation` records.
+Consumes AI recognition results through Runtime and creates `Observation` records, including
+their `team`.
 
 ### Map
 
@@ -143,6 +148,7 @@ Consumes:
 
 Produces:
 
+- `targetId` assignments;
 - aggregated `Target`.
 
 ### DBMS

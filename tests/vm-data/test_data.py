@@ -37,9 +37,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert result.returncode == 0, result.stderr
         assert 'Sanitizer' not in result.stderr, result.stderr
     observation = json.loads(outputs['observation'].stdout)
-    assert set(observation) == {'targetId', 'observerId', 'latitude', 'longitude',
+    assert set(observation) == {'observerId', 'team', 'latitude', 'longitude',
                                 'confidence', 'timestamp'}
-    assert observation['targetId'] == '17'
+    assert observation['team'] == 'red'
     assert observation['observerId'] == 'device"\\\nцель'
     assert observation['timestamp'] == 9007199254740993
     assert observation['longitude'] == 0.0
