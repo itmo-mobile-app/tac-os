@@ -1,0 +1,18 @@
+{
+  "date": "2026-12-17",
+  "basePR": 188,
+  "baseRevision": "4c42c421c5c810b5ceef1545cf867ec31a6012c2",
+  "agreedScope": "independent local backgrounds; no server upload",
+  "platform": "Debian 12 Linux arm64",
+  "externalNetwork": "disconnected during build/tests",
+  "vmRuntime": "GCC 12.2 ASan/UBSan",
+  "compiler": "actual tacc; JDK 17",
+  "python": "3.11.2; Pillow 9.4",
+  "go": "1.22.12; race detector",
+  "checks": {
+    "map_session_image_inputs": "PASS: 13 tests",
+    "map_session_background_two_clients": "PASS including two simultaneous same-image clients",
+    "nativeSDL2X11": "PASS: local_clients_x11.py on Xvfb/Openbox; two profiles, independent close, saved-image restoration"
+  },
+  "testSourceSHA256": "0efb60f3d7ddd87ff3ca6584a90224155caef6a3cc3829f28e55b8378995e46f"
+}
