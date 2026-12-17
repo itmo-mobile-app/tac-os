@@ -7,18 +7,20 @@ usage() {
 Usage: ./tools/setup-ubuntu client|server|all [--build-only] [--dry-run]
 
   client        Build the compiler, Map bytecode, VM and SDL window manager.
+                Install the Galaxy S23 camera bridge and load /dev/video42 at boot.
   server        Build Broker, DBMS and Target Service without the desktop SDK.
   all           Build both roles on the same machine.
-  --build-only  Use existing dependencies and skip APT.
+  --build-only  Use existing dependencies and skip APT and the camera bridge.
   --dry-run     Print commands without installing packages or writing files.
   -h, --help    Show this help.
 
-Run as your normal user. Only APT uses sudo when required.
+Run as your normal user. Only APT and the camera bridge use sudo when required.
 TACOS_BUILD_DIR defaults to build/platform-check. See docs/testing/ubuntu-setup.md.
 HELP
 }
 
 fail() { echo "setup-ubuntu: $*" >&2; exit 1; }
+warn() { echo "setup-ubuntu: $*" >&2; }
 run() {
     printf '+'
     printf ' %q' "$@"
@@ -47,6 +49,31 @@ build=${TACOS_BUILD_DIR:-"$root/build/platform-check"}
 [[ $build == /* ]] || build="$PWD/$build"
 cd "$root"
 
+# The S23 camera reaches Map through scrcpy and the v4l2loopback node /dev/video42.
+camera_options="devices=1 video_nr=42 card_label=TAC-OS-phone exclusive_caps=1"
+write_root() {
+    printf '+ write %q: %s\n' "$1" "$2"
+    if ! $dry_run; then printf '%s\n' "$2" | "${elevate[@]}" tee "$1" >/dev/null; fi
+}
+configure_camera_bridge() {
+    # Ubuntu's scrcpy downloads the phone-side server at install time and needs curl or wget for it.
+    if [[ ! -s /usr/share/scrcpy/scrcpy-server ]] && ! run "${elevate[@]}" /usr/libexec/scrcpy-update-server; then
+        warn "cannot download scrcpy-server, so the phone camera is unavailable." \
+             "Check the internet connection and run sudo /usr/libexec/scrcpy-update-server"
+    fi
+    write_root /etc/modules-load.d/tacos-v4l2loopback.conf v4l2loopback
+    write_root /etc/modprobe.d/tacos-v4l2loopback.conf "options v4l2loopback $camera_options"
+    if [[ -e /dev/video42 ]]; then return; fi
+    if [[ -d /sys/module/v4l2loopback ]]; then
+        warn "v4l2loopback is loaded without /dev/video42. Reboot, or run" \
+             "sudo modprobe -r v4l2loopback && sudo modprobe v4l2loopback"
+    elif ! run "${elevate[@]}" modprobe v4l2loopback; then
+        warn "cannot load v4l2loopback, so the phone camera is unavailable. If Secure Boot is on," \
+             "turn it off in the VM firmware or enroll the DKMS key, then reboot." \
+             "See docs/testing/linux-guest-webcam.md"
+    fi
+}
+
 if $install; then
     if ! $dry_run; then
         grep -qx 'ID=ubuntu' /etc/os-release || fail "APT setup requires Ubuntu. For existing tools use --build-only."
@@ -55,12 +82,16 @@ if $install; then
     if [[ $role != server ]]; then
         packages+=(build-essential cmake pkg-config openjdk-17-jdk-headless libsdl2-dev
                    python3-pil fonts-dejavu-core adb libgstreamer-plugins-base1.0-dev
-                   gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good)
+                   gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+                   scrcpy curl v4l-utils v4l2loopback-dkms "linux-headers-$(uname -r)")
     fi
     elevate=()
     if (( EUID != 0 )); then elevate=(sudo); fi
     run "${elevate[@]}" apt-get update
     run "${elevate[@]}" apt-get install -y --no-remove --no-install-recommends "${packages[@]}"
+    if [[ $role != server ]]; then
+        configure_camera_bridge
+    fi
 fi
 
 # Keep Go on the installed toolchain.

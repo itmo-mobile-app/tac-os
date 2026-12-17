@@ -79,7 +79,8 @@ def usb_control(command, env, stop, timeout=2):
 
 def identify_usb_camera(stop, expected_serial=None):
     if not Path(USB_SINK).is_char_device():
-        raise ValueError(f"missing USB camera loopback {USB_SINK}")
+        raise ValueError(f"missing USB camera loopback {USB_SINK}. Run ./tools/setup-ubuntu client once,"
+                         " or sudo modprobe v4l2loopback if it is already installed")
     env = usb_tools()
     inspect = usb_control(["v4l2-ctl", "-d", USB_SINK, "--info"], env, stop)
     if inspect.returncode:

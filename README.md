@@ -285,22 +285,16 @@ tests/      — интеграционные и end-to-end тесты
    ./tools/setup-ubuntu all
    ```
 
-3. Установите мост камеры. В Ubuntu 26.04 пакет `scrcpy` версии 3.3.4 умеет снимать камеру телефона и
-   выводить видео в V4L2. Модуль `v4l2loopback` создаёт устройство `/dev/video42`, из которого Map
-   берёт кадры. Файлы в `/etc` загружают модуль после каждой перезагрузки:
+3. Проверьте мост камеры. Шаг 2 уже установил `scrcpy` и модуль `v4l2loopback` и настроил его загрузку
+   после каждой перезагрузки. Модуль создаёт устройство `/dev/video42`, из которого Map берёт кадры:
 
    ```sh
-   sudo apt install -y scrcpy v4l-utils v4l2loopback-dkms "linux-headers-$(uname -r)"
-   echo v4l2loopback | sudo tee /etc/modules-load.d/tacos-v4l2loopback.conf
-   echo "options v4l2loopback devices=1 video_nr=42 card_label=TAC-OS-phone exclusive_caps=1" \
-       | sudo tee /etc/modprobe.d/tacos-v4l2loopback.conf
-   sudo modprobe v4l2loopback
    v4l2-ctl --list-devices
    ```
 
-   В списке должно быть устройство `TAC-OS-phone` с узлом `/dev/video42`. Если `modprobe` сообщает
-   `Key was rejected by service`, в гостевой системе включена Secure Boot: отключите её в настройках
-   ВМ или зарегистрируйте ключ DKMS.
+   В списке должно быть устройство `TAC-OS-phone` с узлом `/dev/video42`. Если скрипт предупредил, что
+   модуль не загрузился, в гостевой системе включена Secure Boot: отключите её в настройках ВМ или
+   зарегистрируйте ключ DKMS.
 
 4. Соберите helper ИИ-распознавания и добавьте каталог в `PATH` навсегда:
 
@@ -365,7 +359,8 @@ tests/      — интеграционные и end-to-end тесты
     при неверном ключе.
 
 После обновления репозитория (`git pull`) повторите сборку без установки пакетов:
-`./tools/setup-ubuntu all --build-only` и шаг 4.
+`./tools/setup-ubuntu all --build-only` и шаг 4. На клиенте, настроенном до появления моста камеры в скрипте,
+один раз выполните `./tools/setup-ubuntu client` без `--build-only`.
 
 ### Запуск Map на каждом компьютере
 

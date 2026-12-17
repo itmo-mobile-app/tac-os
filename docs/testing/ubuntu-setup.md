@@ -5,15 +5,29 @@ as your normal user. Choose one command for each computer.
 
 | Computer | Command | Result |
 | --- | --- | --- |
-| Desktop client | `./tools/setup-ubuntu client` | Compiler, Map and Analyzer bytecode, VM with Runtime, SDL window manager |
+| Desktop client | `./tools/setup-ubuntu client` | Compiler, Map and Analyzer bytecode, VM with Runtime, SDL window manager, Galaxy S23 camera bridge |
 | Central server | `./tools/setup-ubuntu server` | Broker, DBMS and Target Service |
-| Single demo computer | `./tools/setup-ubuntu all` | Both sets of executables |
+| Single demo computer | `./tools/setup-ubuntu all` | Both sets of executables and the camera bridge |
 
 The script targets Ubuntu 26.04 with the standard Ubuntu repositories,
-including Universe. Only the package update and install commands use
+including Universe. Only the package commands and the camera bridge use
 `sudo` when needed. APT installs the listed dependencies without removing
-other packages. The script leaves APT sources, the desktop session, kernel
-modules and firewall settings alone.
+other packages. The script leaves APT sources, the desktop session and
+firewall settings alone.
+
+On a client the script also sets up the
+[Galaxy S23 camera bridge](linux-guest-webcam.md#galaxy-s23-with-usb-debugging-and-scrcpy).
+It installs `scrcpy`, `curl`, `v4l-utils`, `v4l2loopback-dkms` and the headers of the
+running kernel. Ubuntu's `scrcpy` package downloads the phone-side
+`scrcpy-server` from GitHub during installation; if
+`/usr/share/scrcpy/scrcpy-server` is still missing, the script runs that
+download again and warns when it fails. It writes `/etc/modules-load.d/tacos-v4l2loopback.conf` and
+`/etc/modprobe.d/tacos-v4l2loopback.conf`, so the loopback node
+`/dev/video42` appears after every boot. If the node is missing, the script
+loads the module at once. A module loaded earlier with other options is left
+alone with a warning: reboot to apply the new options. If Secure Boot rejects
+the module, the script warns and finishes the build; the camera stays
+unavailable until Secure Boot is turned off or the DKMS key is enrolled.
 
 The first build needs internet access for missing packages. The client
 also uses the project's Gradle wrapper, Maven and Go dependencies, and
@@ -32,7 +46,7 @@ packages after updating the checkout.
 ./tools/setup-ubuntu all --build-only
 ```
 
-`--build-only` skips APT. The build tools may still download dependencies
+`--build-only` skips APT and the camera bridge. The build tools may still download dependencies
 missing from their caches. If a Python environment takes precedence over
 Ubuntu's interpreter and lacks Pillow, use `export TACOS_PYTHON=/usr/bin/python3`
 for both setup and launch. If another JDK is the default, set `JAVA_HOME`
@@ -51,10 +65,10 @@ on the server. In a graphical session on each client, run
 the Broker address. On a single machine, use separate terminals and
 `127.0.0.1` with TCP port `8080`. Map also works offline.
 
-The client setup includes ADB and GStreamer. The optional
-[Galaxy S23 camera bridge](linux-guest-webcam.md#galaxy-s23-with-usb-debugging-and-scrcpy)
-needs a suitable scrcpy build and a loopback video device. Configure those
-separately on the guest that owns the USB device.
+The client setup includes ADB, GStreamer and the camera bridge. Assign the
+phone to the guest that runs Map and approve USB debugging on it, as
+described in the
+[camera guide](linux-guest-webcam.md#galaxy-s23-with-usb-debugging-and-scrcpy).
 
 To check the setup script itself without installing packages, run
 `python3 -B tools/test_setup_ubuntu.py -v`. The tests use a temporary

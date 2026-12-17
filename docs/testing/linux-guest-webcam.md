@@ -58,7 +58,9 @@ when it appears. [UTM USB sharing](https://docs.getutm.app/guest-support/sharing
 ### Prepare the guest
 
 Build the [TAC-OS preview application](#build-the-preview-application) once.
-Install ADB, a camera-capable scrcpy with V4L2 output, the V4L2 utilities and
+On Ubuntu, [`./tools/setup-ubuntu client`](ubuntu-setup.md) installs and configures
+everything below, including the loopback module at boot. To set up the bridge by hand,
+install ADB, a camera-capable scrcpy with V4L2 output, the V4L2 utilities and
 the loopback module in the guest. Ubuntu 26.04 ships a suitable scrcpy 3.3.4 in Universe:
 
 ```sh

@@ -66,6 +66,11 @@ esac""")
                     self.assertIn(flag, args)
             self.assertIsNotNone(proc.poll())
 
+    def test_missing_loopback_names_the_fix(self):
+        with patch("phone_camera.USB_SINK", str(self.directory / "video42")):
+            with self.assertRaisesRegex(ValueError, "missing USB camera loopback .*setup-ubuntu client"):
+                identify_usb_camera(threading.Event())
+
     def test_busy_node_is_left_alone(self):
         self.env["DEVICE_CAP"] = "Capture"
         with patch("phone_camera.USB_SINK", "/dev/null"), patch("phone_camera.usb_tools", return_value=self.env):

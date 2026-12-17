@@ -23,7 +23,7 @@ class UbuntuSetupTests(unittest.TestCase):
             path.parent.mkdir(exist_ok=True)
             path.write_text('#!/bin/sh\necho "${0##*/} $*" >>"$LOG"\n[ "${0##*/}" != "$FAIL" ]\n')
             path.chmod(0o755)
-        for tool in ("bash", "cat", "dirname", "mkdir"):
+        for tool in ("bash", "cat", "dirname", "mkdir", "uname"):
             (self.bin / tool).symlink_to(shutil.which(tool))
 
     def invoke(self, *args, fail="", ok=True):
@@ -48,8 +48,27 @@ class UbuntuSetupTests(unittest.TestCase):
         self.assertIn("python3-pil", client)
         self.assertIn("libsdl2-dev", client)
         self.assertNotIn("tacos_server", client)
+        self.assertNotIn("v4l2loopback", server)
+        self.assertNotIn("modprobe", server)
         self.assertFalse(self.log.exists())
         self.assertFalse((self.bin / "my build").exists())
+
+    def test_client_installs_camera_bridge_that_survives_reboot(self):
+        client = self.invoke("client", "--dry-run")
+        for package in ("scrcpy", "curl", "v4l-utils", "v4l2loopback-dkms", "linux-headers-"):
+            self.assertIn(package, client)
+        self.assertIn("+ write /etc/modules-load.d/tacos-v4l2loopback.conf: v4l2loopback", client)
+        self.assertIn("+ write /etc/modprobe.d/tacos-v4l2loopback.conf: options v4l2loopback devices=1 "
+                      "video_nr=42 card_label=TAC-OS-phone exclusive_caps=1", client)
+        if not Path("/usr/share/scrcpy/scrcpy-server").exists():
+            self.assertIn("+ sudo /usr/libexec/scrcpy-update-server", client)
+        # The module is loaded right away only on a host that does not have it yet.
+        if not Path("/dev/video42").exists() and not Path("/sys/module/v4l2loopback").exists():
+            self.assertLess(client.index("modprobe.d"), client.index("modprobe v4l2loopback"))
+            self.assertLess(client.index("modprobe v4l2loopback"), client.index("installDist"))
+        self.assertFalse(self.log.exists())
+        self.invoke("all", "--build-only")
+        self.assertNotIn("modprobe", self.log.read_text())
 
     def test_server_only_uses_go_and_resolves_custom_build_path(self):
         self.invoke("server", "--build-only")
